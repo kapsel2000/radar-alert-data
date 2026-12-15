@@ -228,9 +228,34 @@ def download(url: str, target: Path, attempts: int = 3) -> None:
             return
         except DownloadError as error:
             print(f"Próba {attempt}/{attempts} nieudana: {error}")
+            print(connection_report(url))
             if attempt == attempts:
                 sys.exit(f"Błąd: nie udało się pobrać ekstraktu: {error}")
             time.sleep(30 * attempt)
+
+
+def connection_report(url: str) -> str:
+    """Diagnostyka nieudanego połączenia: wynik połączenia z każdym adresem serwera osobno."""
+    import socket
+    from urllib.parse import urlsplit
+
+    host = urlsplit(url).hostname or ""
+    lines = [f"  Połączenia z {host}:443:"]
+    try:
+        addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    except OSError as error:
+        return f"  DNS {host}: {error}"
+    for family, kind, proto, _, address in addresses:
+        sock = socket.socket(family, kind, proto)
+        sock.settimeout(10)
+        try:
+            sock.connect(address)
+            lines.append(f"    {address[0]}: OK")
+        except OSError as error:
+            lines.append(f"    {address[0]}: {error}")
+        finally:
+            sock.close()
+    return "\n".join(lines)
 
 
 def download_once(url: str, target: Path) -> None:
