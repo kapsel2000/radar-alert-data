@@ -282,16 +282,14 @@ class ProcessingBudget:
 
 
 class PassProgress:
-    """Postęp przebiegu po pliku PBF co ``interval`` s: czas, liczba znalezionych obiektów i — na Linuksie —
-    odczytana część pliku (pozycja deskryptora z /proc). Biblioteka osmium filtruje obiekty w C++,
-    więc łączna liczba przejrzanych obiektów nie jest dostępna; procent pliku zastępuje ten licznik."""
+    """Postęp przebiegu po pliku PBF co ``interval`` s: czas i liczba znalezionych obiektów.
+    Biblioteka osmium filtruje obiekty w C++ i nie udostępnia liczby przejrzanych obiektów ani pozycji
+    przetwarzania (czyta plik z wyprzedzeniem w osobnym wątku, więc pozycja w pliku nie oznacza postępu)."""
 
     interval = 15.0
 
     def __init__(self, label: str, pbf: Path, what: str):
         self.label = label
-        self.pbf = pbf.resolve()
-        self.size = pbf.stat().st_size
         self.what = what
         self.found = 0
         self._stop = threading.Event()
@@ -311,21 +309,8 @@ class PassProgress:
 
     def _run(self) -> None:
         while not self._stop.wait(self.interval):
-            position = self.file_position()
-            part = f", odczytano {100 * position / self.size:.0f}% pliku" if position is not None else ""
             print(f"    … {osm_download.duration_text(time.monotonic() - self.start)}: "
-                  f"{self.found} {self.what}{part}", flush=True)
-
-    def file_position(self) -> int | None:
-        try:
-            for fd in os.listdir("/proc/self/fd"):
-                if os.path.realpath(f"/proc/self/fd/{fd}") == str(self.pbf):
-                    for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines():
-                        if line.startswith("pos:"):
-                            return int(line.split()[1])
-        except OSError:
-            return None
-        return None
+                  f"dotąd {self.found} {self.what}", flush=True)
 
 
 # --------------------------------------------------------------------------- odczyt OSM

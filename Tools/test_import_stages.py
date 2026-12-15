@@ -85,7 +85,7 @@ class PassProgressTests(unittest.TestCase):
                 builtins.print = real_print
         finally:
             importer.PassProgress.interval = original
-        self.assertTrue(any("7 obiektów" in line and "…" in line for line in lines), lines)
+        self.assertTrue(any("dotąd 7 obiektów" in line for line in lines), lines)
         self.assertTrue(lines[-1].startswith("  Przebieg testowy: 7 obiektów"), lines)
 
 
