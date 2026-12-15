@@ -1,0 +1,12 @@
+# Wyniki lokalnych uruchomień i ekstrakty OSM — nie trafiają do repozytorium.
+Tools/out/
+*.osm.pbf
+*.osm.pbf.md5
+*.part
+__pycache__/
+.venv/
+.DS_Store
+# Klucze prywatne nigdy nie trafiają do repozytorium (publiczne są w keys/*.pub).
+*.key
+*private*
+*.pem

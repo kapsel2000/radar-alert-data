@@ -1,0 +1,273 @@
+"""Testy kontroli jakości, porównania wydań, manifestu i podpisu (dane syntetyczne).
+
+    python -m unittest discover -s Tools -p "test_*.py"
+"""
+
+import base64
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+import build_radar_db
+import osm_sections
+import release as r
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "signing"
+# Klucz WYŁĄCZNIE do testów: jego ziarno jest publiczne, aplikacja nigdy mu nie ufa.
+TEST_SEED = hashlib.sha256(b"radar-alert TEST signing key - public, never trusted by the app").digest()
+QUALITY = json.loads((Path(__file__).resolve().parent.parent / "quality.json").read_text())
+
+
+def iso(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def make_db(path: Path, devices=None, sections=None, *, imported_at=None, source_timestamp=None, meta_overrides=None,
+            schema=2) -> Path:
+    """Baza w formacie skryptu importu (ten sam SCHEMA), z kontrolowaną zawartością."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    imported_at = imported_at or iso(now)
+    source_timestamp = source_timestamp or iso(now - timedelta(days=1))
+    if devices is None:
+        devices = [device(i) for i in range(1, 11)]
+    if sections is None:
+        sections = [section(1)]
+    connection = sqlite3.connect(path)
+    connection.executescript(build_radar_db.SCHEMA.format(schema_version=schema))
+    connection.executemany("INSERT INTO device VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", devices)
+    connection.executemany(f"INSERT INTO section VALUES ({','.join('?' * 22)})", sections)
+    meta = {
+        "imported_at": imported_at, "source_timestamp": source_timestamp, "source": "OpenStreetMap",
+        "attribution": "© autorzy OpenStreetMap", "license": "ODbL 1.0",
+        "device_count": str(len(devices)),
+        "section_count": str(sum(1 for s in sections if s[2] == "verified")),
+        "section_incomplete_count": "0",
+    }
+    meta.update(meta_overrides or {})
+    connection.executemany("INSERT INTO meta VALUES (?, ?)", sorted(meta.items()))
+    connection.commit()
+    connection.close()
+    return path
+
+
+def device(i, lat=52.0, lon=20.0, maxspeed=50, kind="travel", direction=90.0, updated="2026-11-01T00:00:00Z"):
+    return (f"osm-node-{i}", "speed_camera", lat + i * 0.01, lon, direction, kind, maxspeed, "node",
+            "complete", "osm", f"node/{i}", updated)
+
+
+def section(i, points=None, length=None, status="verified"):
+    points = points or [(52.0, 20.0 + i * 0.1), (52.0, 20.03 + i * 0.1)]
+    length = osm_sections.path_length(points) if length is None else length
+    return (f"osm-relation-{i}", i, status, "", None, points[0][0], points[0][1], points[-1][0], points[-1][1], 1,
+            None, 90, round(length, 1), len(points), osm_sections.encode_geometry(points),
+            min(p[0] for p in points), min(p[1] for p in points), max(p[0] for p in points), max(p[1] for p in points),
+            "osm", f"relation/{i}", "2026-11-01T00:00:00Z")
+
+
+class TempDirTestCase(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+
+
+class ContentChecks(TempDirTestCase):
+    def test_valid_database_passes(self):
+        db = r.read_database(make_db(self.dir / "a.sqlite"))
+        self.assertEqual(r.check_content(db, QUALITY), [])
+        self.assertEqual(r.counts(db), (10, 1))
+
+    def test_empty_or_corrupted_file_is_rejected(self):
+        empty = self.dir / "empty.sqlite"
+        empty.write_bytes(b"")
+        with self.assertRaises(r.QualityError):
+            r.read_database(empty)  # pusty plik to pusta baza bez tabel
+        broken = self.dir / "broken.sqlite"
+        broken.write_bytes(b"to nie jest baza SQLite" * 100)
+        with self.assertRaises(r.QualityError):
+            r.read_database(broken)
+        with self.assertRaises(r.QualityError):
+            r.read_database(self.dir / "nie-ma.sqlite")
+
+    def test_wrong_schema_is_rejected(self):
+        with self.assertRaises(r.QualityError):
+            r.read_database(make_db(self.dir / "s.sqlite", schema=3))
+
+    def test_bad_coordinates_are_rejected(self):
+        db = r.read_database(make_db(self.dir / "c.sqlite", devices=[device(1), device(2, lat=10.0)]))
+        errors = r.check_content(db, QUALITY)
+        self.assertTrue(any("współrzędne" in e for e in errors), errors)
+
+    def test_broken_section_geometry_is_rejected(self):
+        bad = list(section(1))
+        bad[14] = b"\x00" * 12  # 1,5 punktu
+        db = r.read_database(make_db(self.dir / "g.sqlite", sections=[tuple(bad)]))
+        self.assertTrue(any("geometria" in e for e in r.check_content(db, QUALITY)))
+        wrong_length = section(2, length=5000)
+        db = r.read_database(make_db(self.dir / "l.sqlite", sections=[wrong_length]))
+        self.assertTrue(any("długość" in e for e in r.check_content(db, QUALITY)))
+
+    def test_meta_counts_must_match_records(self):
+        db = r.read_database(make_db(self.dir / "m.sqlite", meta_overrides={"device_count": "11"}))
+        self.assertTrue(any("device_count" in e for e in r.check_content(db, QUALITY)))
+
+    def test_incomplete_sections_are_not_validated_as_used(self):
+        incomplete = list(section(3, status="incomplete"))
+        incomplete[14] = None
+        incomplete[13] = 0
+        db = r.read_database(make_db(self.dir / "i.sqlite", sections=[section(1), tuple(incomplete)]))
+        self.assertEqual(r.check_content(db, QUALITY), [])
+        self.assertEqual(r.counts(db), (10, 1))
+
+
+class ReleaseComparison(TempDirTestCase):
+    def quality(self, **overrides):
+        return {**QUALITY, "min_devices": 1, "min_sections": 0, **overrides}
+
+    def test_suspicious_drop_blocks_release_unless_accepted(self):
+        now = datetime.now(timezone.utc)
+        previous = r.read_database(make_db(self.dir / "p.sqlite", imported_at=iso(now - timedelta(days=7)),
+                                           source_timestamp=iso(now - timedelta(days=8))))
+        current = r.read_database(make_db(self.dir / "c.sqlite", devices=[device(i) for i in range(1, 8)]))
+        errors = r.check_against_previous(current, previous, self.quality(), allow_drop=False)
+        self.assertTrue(any("spadek liczby fotoradarów" in e for e in errors), errors)
+        self.assertEqual(r.check_against_previous(current, previous, self.quality(), allow_drop=True), [])
+
+    def test_small_drop_is_allowed_because_counts_need_not_grow(self):
+        now = datetime.now(timezone.utc)
+        devices = [device(i) for i in range(1, 21)]
+        previous = r.read_database(make_db(self.dir / "p.sqlite", devices=devices,
+                                           imported_at=iso(now - timedelta(days=7)),
+                                           source_timestamp=iso(now - timedelta(days=8))))
+        current = r.read_database(make_db(self.dir / "c.sqlite", devices=devices[:19]))  # −5%
+        self.assertEqual(r.check_against_previous(current, previous, self.quality(), allow_drop=False), [])
+
+    def test_suspicious_growth_and_minimums(self):
+        now = datetime.now(timezone.utc)
+        previous = r.read_database(make_db(self.dir / "p.sqlite", devices=[device(i) for i in range(1, 5)],
+                                           imported_at=iso(now - timedelta(days=7)),
+                                           source_timestamp=iso(now - timedelta(days=8))))
+        current = r.read_database(make_db(self.dir / "c.sqlite"))
+        errors = r.check_against_previous(current, previous, self.quality(), allow_drop=False)
+        self.assertTrue(any("wzrost" in e for e in errors), errors)
+        errors = r.check_against_previous(current, None, self.quality(min_devices=450), allow_drop=False)
+        self.assertTrue(any("za mało fotoradarów" in e for e in errors), errors)
+
+    def test_stale_or_older_osm_data_is_rejected(self):
+        now = datetime.now(timezone.utc)
+        stale = r.read_database(make_db(self.dir / "s.sqlite", source_timestamp=iso(now - timedelta(days=30))))
+        self.assertTrue(any("dane OSM mają" in e for e in r.check_against_previous(stale, None, self.quality(), False)))
+        previous = r.read_database(make_db(self.dir / "p.sqlite", imported_at=iso(now - timedelta(hours=1)),
+                                           source_timestamp=iso(now - timedelta(days=1))))
+        older = r.read_database(make_db(self.dir / "o.sqlite", source_timestamp=iso(now - timedelta(days=2))))
+        self.assertTrue(any("starsze niż w ostatnim" in e
+                            for e in r.check_against_previous(older, previous, self.quality(), False)))
+
+    def test_normalized_digest_ignores_metadata_and_edit_dates(self):
+        a = r.read_database(make_db(self.dir / "a.sqlite", imported_at="2026-12-01T10:00:00Z"))
+        b = r.read_database(make_db(self.dir / "b.sqlite", imported_at="2026-12-08T10:00:00Z",
+                                    devices=[device(i, updated="2026-12-05T00:00:00Z") for i in range(1, 11)]))
+        self.assertNotEqual(r.sha256_file(self.dir / "a.sqlite"), r.sha256_file(self.dir / "b.sqlite"))
+        self.assertEqual(r.content_digest(a), r.content_digest(b))
+        changed = r.read_database(make_db(self.dir / "c.sqlite",
+                                          devices=[device(i, maxspeed=70 if i == 3 else 50) for i in range(1, 11)]))
+        self.assertNotEqual(r.content_digest(a), r.content_digest(changed))
+        self.assertEqual(r.diff(a, changed)["devices"], {"added": 0, "removed": 0, "changed": 1})
+
+    def test_data_version_format(self):
+        self.assertEqual(r.data_version("2026-12-15T18:30:05Z"), 20261215183005)
+
+
+class SigningAndRelease(TempDirTestCase):
+    def setUp(self):
+        super().setUp()
+        self.private = base64.b64encode(TEST_SEED).decode()
+        key = r.load_private_key(self.private)
+        self.public = r.public_bytes(key)
+        self.keys_dir = self.dir / "keys"
+        self.keys_dir.mkdir()
+        (self.keys_dir / f"{r.key_id_for(self.public)}.pub").write_text(base64.b64encode(self.public).decode())
+
+    def publish(self, release_dir: Path) -> dict:
+        """Ta sama ścieżka co w workflow: validate → manifest → sign."""
+        release_dir.mkdir()
+        db = make_db(release_dir / "radars.sqlite")
+        summary = self.dir / "summary.json"
+        quality = self.dir / "quality.json"
+        quality.write_text(json.dumps({**QUALITY, "min_devices": 1, "min_sections": 0}))
+        self.assertEqual(r.main(["validate", "--db", str(db), "--quality", str(quality), "--summary", str(summary)]), 0)
+        public_file = next(self.keys_dir.glob("*.pub"))
+        self.assertEqual(r.main(["manifest", "--db", str(db), "--summary", str(summary), "--public-key",
+                                 str(public_file), "--out", str(release_dir / "manifest.json")]), 0)
+        with mock.patch.dict(os.environ, {r.KEY_ENV: self.private}):
+            self.assertEqual(r.main(["sign", "--manifest", str(release_dir / "manifest.json"),
+                                     "--out", str(release_dir / "manifest.sig")]), 0)
+        return json.loads((release_dir / "manifest.json").read_text())
+
+    def test_full_release_verifies(self):
+        release_dir = self.dir / "release"
+        manifest = self.publish(release_dir)
+        for key in ("formatVersion", "dataVersion", "schemaVersion", "minAppVersion", "osmDataTimestamp",
+                    "generatedAt", "deviceCount", "sectionCount", "sizeBytes", "sha256", "keyId"):
+            self.assertIn(key, manifest)
+        self.assertEqual(r.main(["verify", "--dir", str(release_dir), "--keys", str(self.keys_dir)]), 0)
+
+    def test_tampered_manifest_database_or_key_is_rejected(self):
+        release_dir = self.dir / "release"
+        self.publish(release_dir)
+        manifest_path = release_dir / "manifest.json"
+        original = manifest_path.read_bytes()
+
+        manifest_path.write_bytes(original.replace(b'"deviceCount": 10', b'"deviceCount": 11'))
+        self.assertEqual(r.main(["verify", "--dir", str(release_dir), "--keys", str(self.keys_dir)]), 1)
+        manifest_path.write_bytes(original)
+
+        with open(release_dir / "radars.sqlite", "ab") as handle:
+            handle.write(b"\0")
+        self.assertEqual(r.main(["verify", "--dir", str(release_dir), "--keys", str(self.keys_dir)]), 1)
+
+        other_keys = self.dir / "other"
+        other_keys.mkdir()
+        self.assertEqual(r.main(["verify", "--dir", str(release_dir), "--keys", str(other_keys)]), 1)
+
+    def test_signing_refuses_key_that_does_not_match_manifest(self):
+        release_dir = self.dir / "release"
+        self.publish(release_dir)
+        other = base64.b64encode(hashlib.sha256(b"inny klucz").digest()).decode()
+        with mock.patch.dict(os.environ, {r.KEY_ENV: other}), self.assertRaises(SystemExit):
+            r.main(["sign", "--manifest", str(release_dir / "manifest.json"), "--out", str(self.dir / "x.sig")])
+
+    def test_unchanged_content_is_not_published_again(self):
+        first = self.dir / "first"
+        self.publish(first)
+        candidate = make_db(self.dir / "candidate.sqlite",
+                            imported_at=iso(datetime.now(timezone.utc) + timedelta(minutes=5)))
+        summary = self.dir / "s2.json"
+        quality = self.dir / "quality.json"
+        code = r.main(["validate", "--db", str(candidate), "--quality", str(quality), "--previous-dir", str(first),
+                       "--keys", str(self.keys_dir), "--summary", str(summary)])
+        self.assertEqual(code, 0)
+        self.assertFalse(json.loads(summary.read_text())["changed"])
+
+    def test_cross_language_fixture(self):
+        """Ten sam plik sprawdza test w Swift (RadarUpdateSignatureTests) — podpis Ed25519 jest deterministyczny."""
+        message = (FIXTURES / "manifest.json").read_bytes()
+        signature = (FIXTURES / "manifest.sig").read_text()
+        public = base64.b64decode((FIXTURES / "test-public-key.txt").read_text())
+        self.assertEqual(public, self.public)
+        self.assertTrue(r.verify_signature(public, message, signature))
+        self.assertEqual(base64.b64encode(r.load_private_key(self.private).sign(message)).decode(), signature.strip())
+        self.assertFalse(r.verify_signature(public, message + b" ", signature))
+        self.assertEqual(json.loads(message)["keyId"], r.key_id_for(public))
+
+
+if __name__ == "__main__":
+    unittest.main()

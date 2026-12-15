@@ -1,0 +1,182 @@
+# Cotygodniowe generowanie i publikacja bazy fotoradarów oraz odcinkowych pomiarów prędkości.
+#
+# Zadanie „build” nie ma dostępu do żadnego sekretu i ma tylko prawo odczytu repozytorium.
+# Zadanie „publish” działa w środowisku „release” (tam jest klucz podpisujący), uruchamia się
+# wyłącznie z gałęzi main, wyłącznie po udanej kontroli jakości i tylko wtedy, gdy dane się zmieniły.
+# Workflow nie reaguje na pull requesty, więc kod z obcych PR-ów nigdy nie dostaje klucza.
+name: Generowanie bazy
+
+on:
+  schedule:
+    # Poniedziałek 04:17 UTC — po nocnej aktualizacji ekstraktów Geofabrik; minuta inna niż :00,
+    # bo pełne godziny są najbardziej obciążone. GitHub nie gwarantuje punktualności harmonogramu.
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      allow_drop:
+        description: "Świadomie zaakceptuj duży spadek liczby fotoradarów lub odcinków"
+        type: boolean
+        default: false
+      force_publish:
+        description: "Opublikuj nawet bez zmian w danych (np. po zmianie formatu lub klucza)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: build-database
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.13"
+  PBF_URL: "https://download.geofabrik.de/europe/poland-latest.osm.pbf"
+  MIN_APP_VERSION: "1.0"
+
+jobs:
+  build:
+    name: Import i kontrola jakości
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      valid: ${{ steps.validate.outputs.valid }}
+      changed: ${{ steps.validate.outputs.changed }}
+      data_version: ${{ steps.validate.outputs.data_version }}
+    steps:
+      - name: Pobranie repozytorium
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Zależności (wersje przypięte, wyłącznie gotowe pakiety binarne)
+        run: "python -m pip install --only-binary=:all: -r requirements.txt"
+
+      - name: Testy importu i narzędzi publikacji
+        run: python -m unittest discover -s Tools -p "test_*.py" -v
+
+      - name: Katalogi robocze
+        run: |
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/radar.XXXXXX")"
+          mkdir -p "$work/osm" "$work/out" "$work/previous"
+          echo "WORK=$work" >> "$GITHUB_ENV"
+
+      - name: Ostatnie opublikowane wydanie
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName > "$WORK/previous-tag" 2>/dev/null; then
+            gh release download "$(cat "$WORK/previous-tag")" --repo "$GITHUB_REPOSITORY" --dir "$WORK/previous"
+            echo "Ostatnie wydanie: $(cat "$WORK/previous-tag")"
+          else
+            echo "Brak wcześniejszych wydań."
+          fi
+
+      - name: Pobranie ekstraktu OSM z Geofabrik (z kontrolą MD5) i import
+        timeout-minutes: 60
+        run: |
+          python Tools/build_radar_db.py --refresh --url "$PBF_URL" \
+            --cache-dir "$WORK/osm" --output "$WORK/out/radars.sqlite" --report-dir "$WORK/out"
+          rm -rf "$WORK/osm"
+
+      - name: Kontrola jakości i porównanie z ostatnim wydaniem
+        id: validate
+        env:
+          ALLOW_DROP: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_drop }}
+        run: |
+          args=()
+          if [ -f "$WORK/previous/manifest.json" ]; then args+=(--previous-dir "$WORK/previous"); fi
+          if [ "$ALLOW_DROP" = "true" ]; then args+=(--allow-drop); fi
+          python Tools/release.py validate --db "$WORK/out/radars.sqlite" --quality quality.json \
+            --keys keys --summary "$WORK/out/summary.json" "${args[@]}"
+
+      - name: Zapis wyniku do kolejnego zadania
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate
+          path: |
+            ${{ env.WORK }}/out/radars.sqlite
+            ${{ env.WORK }}/out/summary.json
+            ${{ env.WORK }}/out/import_report.json
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: Podpis i publikacja
+    needs: build
+    if: >-
+      github.ref == 'refs/heads/main' && needs.build.outputs.valid == 'true' &&
+      (needs.build.outputs.changed == 'true' || (github.event_name == 'workflow_dispatch' && inputs.force_publish))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Pobranie repozytorium
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Zależności
+        run: "python -m pip install --only-binary=:all: -r requirements.txt"
+
+      - name: Wynik zadania „build”
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate
+          path: release
+
+      - name: Manifest
+        run: |
+          keys=(keys/*.pub)
+          if [ "${#keys[@]}" -ne 1 ]; then echo "W katalogu keys/ musi być dokładnie jeden aktywny klucz publiczny."; exit 1; fi
+          python Tools/release.py manifest --db release/radars.sqlite --summary release/summary.json \
+            --public-key "${keys[0]}" --min-app-version "$MIN_APP_VERSION" --out release/manifest.json
+
+      - name: Podpis Ed25519
+        env:
+          RADAR_SIGNING_KEY: ${{ secrets.RADAR_SIGNING_KEY }}
+        run: python Tools/release.py sign --manifest release/manifest.json --out release/manifest.sig
+
+      - name: Kontrola wydania tak jak w aplikacji
+        run: python Tools/release.py verify --dir release --keys keys
+
+      - name: Publikacja GitHub Release (nigdy nie nadpisuje istniejącego)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DATA_VERSION: ${{ needs.build.outputs.data_version }}
+        run: |
+          tag="data-$DATA_VERSION"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Wydanie $tag już istnieje — nie nadpisuję."; exit 1
+          fi
+          python Tools/release.py changelog --manifest release/manifest.json --summary release/summary.json \
+            --tag "$tag" --file DATA_CHANGELOG.md --notes release/notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Baza $(jq -r .osmDataTimestamp release/manifest.json | cut -c1-10) ($tag)" \
+            --notes-file release/notes.md --latest \
+            release/radars.sqlite release/manifest.json release/manifest.sig
+
+      - name: Wpis w DATA_CHANGELOG.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DATA_VERSION: ${{ needs.build.outputs.data_version }}
+        run: |
+          # Commit przez API (bez zapisywania tokenu w .git/config). Niepowodzenie nie cofa wydania.
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/DATA_CHANGELOG.md?ref=main" --jq .sha)"
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/DATA_CHANGELOG.md" \
+            -f message="Dane: wydanie data-$DATA_VERSION" -f branch=main -f sha="$sha" \
+            -f content="$(base64 -w0 DATA_CHANGELOG.md)" > /dev/null

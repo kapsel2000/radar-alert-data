@@ -1,0 +1,13 @@
+{
+  "min_devices": 450,
+  "min_sections": 150,
+  "max_device_drop_percent": 10,
+  "max_section_drop_percent": 15,
+  "max_device_growth_percent": 50,
+  "max_section_growth_percent": 50,
+  "max_osm_age_days": 10,
+  "min_section_length_m": 200,
+  "max_section_length_m": 60000,
+  "max_database_bytes": 20971520,
+  "bounding_box": {"min_lat": 48.9, "max_lat": 55.0, "min_lon": 14.0, "max_lon": 24.3}
+}

@@ -1,0 +1,18 @@
+{
+  "formatVersion": 1,
+  "dataVersion": 20261215120000,
+  "schemaVersion": 2,
+  "minAppVersion": "1.0",
+  "osmDataTimestamp": "2026-12-14T21:21:00Z",
+  "generatedAt": "2026-12-15T12:00:00Z",
+  "deviceCount": 3,
+  "sectionCount": 0,
+  "fileName": "radars.sqlite",
+  "sizeBytes": 12288,
+  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "contentDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+  "keyId": "radar-ed25519-13f68cae9d052b18",
+  "source": "OpenStreetMap — ekstrakt Polski z Geofabrik (download.geofabrik.de)",
+  "license": "ODbL-1.0",
+  "attribution": "© OpenStreetMap contributors"
+}
