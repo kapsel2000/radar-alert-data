@@ -19,25 +19,27 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import tempfile
-import time
 import json
 import math
 import os
+import pickle
 import re
+import signal
 import sqlite3
 import sys
-import urllib.request
+import tempfile
+import threading
+import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import osm_sections  # noqa: E402  (moduł obok skryptu)
+import osm_download  # noqa: E402  (moduły obok skryptu)
+import osm_sections  # noqa: E402
 
 SCHEMA_VERSION = 2  # 1: fotoradary (Etap 2); 2: + odcinkowe pomiary prędkości (Etap 3)
-DEFAULT_URL = "https://download.geofabrik.de/europe/poland/poland-latest.osm.pbf"
 TOOLS_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = TOOLS_DIR.parent
 APP_RESOURCES = PROJECT_DIR / "RadarAlert" / "Resources"
@@ -49,9 +51,6 @@ DEFAULT_CACHE = (
     else Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "radar-alert" / "osm"
 )
 DEFAULT_REPORT_DIR = TOOLS_DIR / "out"
-# Limity pobierania: czas bez danych i największy akceptowany plik (ekstrakt Polski ma ok. 2 GB).
-DOWNLOAD_TIMEOUT_S = 60
-MAX_EXTRACT_BYTES = 6 * 1024**3
 
 # Ekstrakt Geofabrik obejmuje też pas przygraniczny sąsiednich krajów, dlatego każde urządzenie
 # jest sprawdzane względem granicy Polski odczytanej z tego samego pliku (relacja ISO3166-1=PL).
@@ -210,147 +209,191 @@ class Device:
 # --------------------------------------------------------------------------- pobieranie
 
 
-class DownloadError(Exception):
-    """Błąd pobierania, po którym warto spróbować ponownie (sieć, przerwany transfer, zmiana pliku)."""
-
-
-def download(url: str, target: Path, attempts: int = 3) -> None:
-    """Pobiera ekstrakt i sprawdza go sumą MD5 publikowaną przez Geofabrik obok pliku (``.md5``).
-
-    Przejściowe błędy sieci i niezgodna suma (np. plik podmieniony w trakcie pobierania)
-    są ponawiane do ``attempts`` razy z rosnącą przerwą.
-    """
-    if not url.lower().startswith("https://"):
-        sys.exit(f"Błąd: ekstrakt pobieramy wyłącznie przez HTTPS ({url}).")
-    for attempt in range(1, attempts + 1):
-        try:
-            download_once(url, target)
-            return
-        except DownloadError as error:
-            print(f"Próba {attempt}/{attempts} nieudana: {error}")
-            print(connection_report(url))
-            if attempt == attempts:
-                sys.exit(f"Błąd: nie udało się pobrać ekstraktu: {error}")
-            time.sleep(30 * attempt)
-
-
-def connection_report(url: str) -> str:
-    """Diagnostyka nieudanego połączenia: wynik połączenia z każdym adresem serwera osobno."""
-    import socket
-    from urllib.parse import urlsplit
-
-    host = urlsplit(url).hostname or ""
-    lines = [f"  Połączenia z {host}:443:"]
-    try:
-        addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-    except OSError as error:
-        return f"  DNS {host}: {error}"
-    for family, kind, proto, _, address in addresses:
-        sock = socket.socket(family, kind, proto)
-        sock.settimeout(10)
-        try:
-            sock.connect(address)
-            lines.append(f"    {address[0]}: OK")
-        except OSError as error:
-            lines.append(f"    {address[0]}: {error}")
-        finally:
-            sock.close()
-    return "\n".join(lines)
-
-
-def download_once(url: str, target: Path) -> None:
-    """Jedna próba. Plik powstaje najpierw jako tymczasowy w katalogu docelowym i dopiero po
-    sprawdzeniu sumy jest przenoszony pod właściwą nazwę — przerwane pobieranie nie zostawia
-    „gotowego” pliku."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    headers = {"User-Agent": "radar-alert-data-builder/1.0"}
-    try:
-        request = urllib.request.Request(url + ".md5", headers=headers)
-        with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT_S) as response:
-            expected_md5 = response.read(1024).decode("ascii", "replace").split()[0].lower()
-    except (OSError, IndexError) as error:
-        raise DownloadError(f"suma kontrolna {url}.md5: {error}") from error
-    if not re.fullmatch(r"[0-9a-f]{32}", expected_md5):
-        raise DownloadError("plik .md5 ma nieoczekiwany format")
-
-    print(f"Pobieranie {url}")
-    request = urllib.request.Request(url, headers=headers)
-    digest = hashlib.md5(usedforsecurity=False)
-    descriptor, partial_name = tempfile.mkstemp(prefix=target.name + ".", suffix=".part", dir=target.parent)
-    partial = Path(partial_name)
-    try:
-        with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT_S) as response, os.fdopen(descriptor, "wb") as out:
-            total = int(response.headers.get("Content-Length", 0))
-            if total > MAX_EXTRACT_BYTES:
-                sys.exit(f"Błąd: ekstrakt ma {total} B — więcej niż limit {MAX_EXTRACT_BYTES} B.")
-            done = 0
-            while chunk := response.read(4 * 1024 * 1024):
-                out.write(chunk)
-                digest.update(chunk)
-                done += len(chunk)
-                if done > MAX_EXTRACT_BYTES:
-                    sys.exit("Błąd: pobierany plik przekroczył limit rozmiaru.")
-                if total and sys.stdout.isatty():
-                    print(f"\r  {done / 1e6:,.0f} / {total / 1e6:,.0f} MB", end="", flush=True)
-        print(f"  pobrano {done / 1e6:,.0f} MB")
-        if total and done != total:
-            raise DownloadError(f"pobieranie przerwane ({done} z {total} B)")
-        if digest.hexdigest() != expected_md5:
-            raise DownloadError("suma MD5 pobranego pliku nie zgadza się z plikiem .md5 z Geofabrik")
-        print(f"  suma MD5 zgodna: {expected_md5}")
-        os.replace(partial, target)
-    except OSError as error:
-        raise DownloadError(str(error)) from error
-    finally:
-        partial.unlink(missing_ok=True)
-
-
-def resolve_pbf(args: argparse.Namespace) -> tuple[Path, str]:
+def resolve_pbf(args: argparse.Namespace) -> tuple[Path, str, str]:
+    """Zwraca (plik .osm.pbf, adres źródła, nazwa dostawcy). Pobieranie — moduł ``osm_download``
+    (limity czasu, ponawianie, wznawianie, kontrola MD5), ten sam co w GitHub Actions."""
     if args.pbf:
         path = Path(args.pbf).expanduser()
         if not path.is_file():
             sys.exit(f"Nie ma pliku: {path}")
-        return path, args.url or f"plik lokalny {path.name}"
+        return path, args.url or f"plik lokalny {path.name}", args.source_name or "plik lokalny"
     cache = Path(args.cache_dir).expanduser()
     existing = sorted(cache.glob("*.osm.pbf"), key=lambda p: p.stat().st_mtime) if cache.is_dir() else []
     if existing and not args.refresh:
         print(f"Używam pobranego ekstraktu: {existing[-1]} (świeży: --refresh)")
-        return existing[-1], args.url or DEFAULT_URL
-    url = args.url or DEFAULT_URL
-    target = cache / Path(url).name
-    download(url, target)
-    return target, url
+        return existing[-1], args.url or f"plik lokalny {existing[-1].name}", args.source_name or "plik lokalny"
+    region, network, _ = osm_download.load_config(Path(args.config))
+    if args.url:
+        region.sources = [osm_download.Source("podany adres", args.url, ["{final_url}.md5", "{url}.md5"])]
+    try:
+        plan = osm_download.choose_source(region, network)
+        plan.save(cache)
+        path = osm_download.fetch(plan, cache, network, region.max_extract_bytes)
+        osm_download.verify(plan, cache)
+    except (osm_download.DownloadError, osm_download.FatalDownloadError) as error:
+        sys.exit(f"Błąd pobierania: {error}")
+    return path, plan.final_url, plan.source
+
+
+# --------------------------------------------------------------------------- postęp i limit czasu
+
+
+class ProcessingTimeout(Exception):
+    """Przekroczony łączny limit czasu przetwarzania danych OSM."""
+
+
+class ProcessingBudget:
+    """Wspólny limit czasu wszystkich etapów przetwarzania. Chwila startu jest zapisana w katalogu
+    roboczym, więc kolejne kroki workflow (fotoradary, OPP, SQLite) nie zaczynają liczenia od nowa."""
+
+    def __init__(self, work_dir: Path, budget_s: float):
+        self.budget_s = budget_s
+        marker = work_dir / "processing.json"
+        if marker.is_file():
+            self.started = json.loads(marker.read_text())["started_at"]
+        else:
+            self.started = time.time()
+            marker.write_text(json.dumps({"started_at": self.started, "budget_s": budget_s}) + "\n")
+
+    def remaining(self) -> float:
+        return self.budget_s - (time.time() - self.started)
+
+    def arm(self) -> None:
+        """Alarm przerywający przetwarzanie po wyczerpaniu limitu (tylko systemy z SIGALRM)."""
+        left = self.remaining()
+        if left <= 0:
+            raise ProcessingTimeout(self.message())
+        print(f"Limit przetwarzania: {osm_download.duration_text(self.budget_s)}, "
+              f"pozostało {osm_download.duration_text(left)}", flush=True)
+        if hasattr(signal, "setitimer"):
+            def on_alarm(signum, frame):  # noqa: ARG001
+                raise ProcessingTimeout(self.message())
+
+            signal.signal(signal.SIGALRM, on_alarm)
+            signal.setitimer(signal.ITIMER_REAL, left)
+
+    def disarm(self) -> None:
+        if hasattr(signal, "setitimer"):
+            signal.setitimer(signal.ITIMER_REAL, 0)
+
+    def message(self) -> str:
+        return (f"przekroczono limit czasu przetwarzania danych OSM "
+                f"({osm_download.duration_text(self.budget_s)}) — baza nie została wygenerowana")
+
+
+class PassProgress:
+    """Postęp przebiegu po pliku PBF co ``interval`` s: czas, liczba znalezionych obiektów i — na Linuksie —
+    odczytana część pliku (pozycja deskryptora z /proc). Biblioteka osmium filtruje obiekty w C++,
+    więc łączna liczba przejrzanych obiektów nie jest dostępna; procent pliku zastępuje ten licznik."""
+
+    interval = 15.0
+
+    def __init__(self, label: str, pbf: Path, what: str):
+        self.label = label
+        self.pbf = pbf.resolve()
+        self.size = pbf.stat().st_size
+        self.what = what
+        self.found = 0
+        self._stop = threading.Event()
+
+    def __enter__(self) -> "PassProgress":
+        self.start = time.monotonic()
+        print(f"  {self.label}…", flush=True)
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self._stop.set()
+        self._thread.join(timeout=1)
+        print(f"  {self.label}: {self.found} {self.what}, "
+              f"{osm_download.duration_text(time.monotonic() - self.start)}", flush=True)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            position = self.file_position()
+            part = f", odczytano {100 * position / self.size:.0f}% pliku" if position is not None else ""
+            print(f"    … {osm_download.duration_text(time.monotonic() - self.start)}: "
+                  f"{self.found} {self.what}{part}", flush=True)
+
+    def file_position(self) -> int | None:
+        try:
+            for fd in os.listdir("/proc/self/fd"):
+                if os.path.realpath(f"/proc/self/fd/{fd}") == str(self.pbf):
+                    for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines():
+                        if line.startswith("pos:"):
+                            return int(line.split()[1])
+        except OSError:
+            return None
+        return None
 
 
 # --------------------------------------------------------------------------- odczyt OSM
 
 
-def read_osm(
-    pbf: Path,
-) -> tuple[dict[int, Node], list[Relation], dict[int, Node], dict[int, osm_sections.OsmWay], str | None]:
+def node_from(obj) -> Node:
+    tags = {tag.k: tag.v for tag in obj.tags}
+    return Node(obj.id, obj.location.lat, obj.location.lon, tags, obj.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
+def read_header_timestamp(pbf: Path) -> str | None:
     import osmium  # import tutaj, żeby --help działało bez zainstalowanej biblioteki
 
-    header = osmium.io.Reader(str(pbf)).header()
-    replication_timestamp = header.get("osmosis_replication_timestamp") or None
+    return osmium.io.Reader(str(pbf), osmium.osm.NOTHING).header().get("osmosis_replication_timestamp") or None
+
+
+def read_cameras_and_relations(pbf: Path) -> tuple[dict[int, Node], list[Relation]]:
+    import osmium
 
     cameras: dict[int, Node] = {}
     relations: list[Relation] = []
-    print("Przebieg 1/3: punkty highway=speed_camera i relacje type=enforcement…")
     processor = osmium.FileProcessor(str(pbf), osmium.osm.NODE | osmium.osm.RELATION).with_filter(
         osmium.filter.TagFilter(("highway", "speed_camera"), ("type", "enforcement"))
     )
-    for obj in processor:
-        tags = {tag.k: tag.v for tag in obj.tags}
-        timestamp = obj.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")
-        if obj.is_node():
-            if tags.get("highway") == "speed_camera" and obj.location.valid():
-                cameras[obj.id] = Node(obj.id, obj.location.lat, obj.location.lon, tags, timestamp)
-        elif obj.is_relation() and tags.get("type") == "enforcement":
-            members = [(member.type, member.ref, member.role) for member in obj.members]
-            relations.append(Relation(obj.id, tags, members, timestamp))
+    with PassProgress("Przebieg: punkty highway=speed_camera i relacje type=enforcement", pbf,
+                      "obiektów") as progress:
+        for obj in processor:
+            progress.found += 1
+            tags = {tag.k: tag.v for tag in obj.tags}
+            if obj.is_node():
+                if tags.get("highway") == "speed_camera" and obj.location.valid():
+                    cameras[obj.id] = node_from(obj)
+            elif obj.is_relation() and tags.get("type") == "enforcement":
+                members = [(member.type, member.ref, member.role) for member in obj.members]
+                relations.append(Relation(obj.id, tags, members, obj.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")))
+    return cameras, relations
 
-    # Linie odcinkowych pomiarów prędkości (rola „section”).
-    section_way_ids = {
+
+def read_nodes(pbf: Path, wanted: set[int], label: str) -> dict[int, Node]:
+    import osmium
+
+    nodes: dict[int, Node] = {}
+    if not wanted:
+        return nodes
+    id_filter = osmium.filter.IdFilter(wanted).enable_for(osmium.osm.NODE)
+    with PassProgress(f"Przebieg: {label} ({len(wanted)})", pbf, "punktów") as progress:
+        for obj in osmium.FileProcessor(str(pbf), osmium.osm.NODE).with_filter(id_filter):
+            if obj.location.valid():
+                nodes[obj.id] = node_from(obj)
+                progress.found += 1
+    return nodes
+
+
+def relation_node_ids(relations: list[Relation]) -> set[int]:
+    """Punkty należące do relacji enforcement (urządzenie, początek, koniec)."""
+    return {
+        ref
+        for relation in relations
+        if enforcement_kinds(relation.tags) & {"maxspeed", "average_speed"}
+        for kind, ref, role in relation.members
+        if kind == "n"
+    }
+
+
+def read_section_ways(pbf: Path, relations: list[Relation]) -> dict[int, osm_sections.OsmWay]:
+    import osmium
+
+    way_ids = {
         ref
         for relation in relations
         if "average_speed" in enforcement_kinds(relation.tags)
@@ -358,32 +401,14 @@ def read_osm(
         if kind == "w"
     }
     ways: dict[int, osm_sections.OsmWay] = {}
-    if section_way_ids:
-        print(f"Przebieg 2/3: {len(section_way_ids)} linii dróg odcinkowych pomiarów prędkości…")
-        way_filter = osmium.filter.IdFilter(section_way_ids).enable_for(osmium.osm.WAY)
+    if not way_ids:
+        return ways
+    way_filter = osmium.filter.IdFilter(way_ids).enable_for(osmium.osm.WAY)
+    with PassProgress(f"Przebieg: linie dróg odcinkowych pomiarów ({len(way_ids)})", pbf, "linii") as progress:
         for obj in osmium.FileProcessor(str(pbf), osmium.osm.WAY).with_filter(way_filter):
             ways[obj.id] = osmium_way(obj)
-
-    wanted = {
-        ref
-        for relation in relations
-        if enforcement_kinds(relation.tags) & {"maxspeed", "average_speed"}
-        for kind, ref, role in relation.members
-        if kind == "n"
-    } | {ref for way in ways.values() for ref in way.nodes}
-    wanted -= cameras.keys()
-
-    members: dict[int, Node] = {}
-    if wanted:
-        print(f"Przebieg 3/3: współrzędne {len(wanted)} punktów należących do relacji i linii…")
-        id_filter = osmium.filter.IdFilter(wanted).enable_for(osmium.osm.NODE)
-        for obj in osmium.FileProcessor(str(pbf), osmium.osm.NODE).with_filter(id_filter):
-            if obj.location.valid():
-                tags = {tag.k: tag.v for tag in obj.tags}
-                members[obj.id] = Node(
-                    obj.id, obj.location.lat, obj.location.lon, tags, obj.timestamp.strftime("%Y-%m-%dT%H:%M:%SZ")
-                )
-    return cameras, relations, members, ways, replication_timestamp
+            progress.found += 1
+    return ways
 
 
 def osmium_way(obj) -> osm_sections.OsmWay:
@@ -394,30 +419,35 @@ def read_country_boundary(pbf: Path, country_code: str) -> "Boundary":
     """Odczytuje granicę kraju z ekstraktu: relacja administracyjna z ISO3166-1 = kod kraju."""
     import osmium
 
-    print(f"Granica kraju ({country_code}): relacja, linie, punkty…")
     way_ids: list[int] = []
-    for obj in osmium.FileProcessor(str(pbf), osmium.osm.RELATION).with_filter(
-        osmium.filter.TagFilter(("ISO3166-1", country_code))
-    ):
-        tags = {tag.k: tag.v for tag in obj.tags}
-        if tags.get("boundary") == "administrative" and tags.get("admin_level") == "2":
-            way_ids = [m.ref for m in obj.members if m.type == "w" and m.role in ("outer", "")]
-            break
+    with PassProgress(f"Przebieg: relacja granicy kraju ({country_code})", pbf, "relacji") as progress:
+        for obj in osmium.FileProcessor(str(pbf), osmium.osm.RELATION).with_filter(
+            osmium.filter.TagFilter(("ISO3166-1", country_code))
+        ):
+            progress.found += 1
+            tags = {tag.k: tag.v for tag in obj.tags}
+            if tags.get("boundary") == "administrative" and tags.get("admin_level") == "2":
+                way_ids = [m.ref for m in obj.members if m.type == "w" and m.role in ("outer", "")]
+                break
     if not way_ids:
         sys.exit(f"Błąd: w ekstrakcie nie ma relacji granicy kraju {country_code}.")
 
     ways: dict[int, list[int]] = {}
     way_filter = osmium.filter.IdFilter(way_ids).enable_for(osmium.osm.WAY)
-    for obj in osmium.FileProcessor(str(pbf), osmium.osm.WAY).with_filter(way_filter):
-        ways[obj.id] = [node.ref for node in obj.nodes]
+    with PassProgress(f"Przebieg: linie granicy kraju ({len(way_ids)})", pbf, "linii") as progress:
+        for obj in osmium.FileProcessor(str(pbf), osmium.osm.WAY).with_filter(way_filter):
+            ways[obj.id] = [node.ref for node in obj.nodes]
+            progress.found += 1
     missing_ways = len(way_ids) - len(ways)
 
     node_ids = {ref for refs in ways.values() for ref in refs}
     coordinates: dict[int, tuple[float, float]] = {}
     node_filter = osmium.filter.IdFilter(node_ids).enable_for(osmium.osm.NODE)
-    for obj in osmium.FileProcessor(str(pbf), osmium.osm.NODE).with_filter(node_filter):
-        if obj.location.valid():
-            coordinates[obj.id] = (obj.location.lat, obj.location.lon)
+    with PassProgress(f"Przebieg: punkty granicy kraju ({len(node_ids)})", pbf, "punktów") as progress:
+        for obj in osmium.FileProcessor(str(pbf), osmium.osm.NODE).with_filter(node_filter):
+            if obj.location.valid():
+                coordinates[obj.id] = (obj.location.lat, obj.location.lon)
+                progress.found += 1
     if missing_ways or len(coordinates) != len(node_ids):
         sys.exit("Błąd: granica kraju w ekstrakcie jest niekompletna — nie da się odfiltrować Polski.")
 
@@ -817,38 +847,90 @@ def sha256_of(path: Path) -> str:
 
 
 # --------------------------------------------------------------------------- program
+#
+# Import ma trzy etapy, które w GitHub Actions są osobnymi krokami (każdy widoczny w logu z czasem):
+#   devices  — fotoradary: punkty i relacje enforcement, granica kraju, punkty relacji → devices.pkl
+#   sections — odcinkowe pomiary prędkości: linie i ich punkty → sections.pkl
+#   database — zapis SQLite, raport, podsumowanie
+# Pliki pośrednie (pickle) powstają i są czytane w tym samym zadaniu, w prywatnym katalogu roboczym.
+# Lokalnie (--stage all, domyślnie) etapy wykonują się po kolei w katalogu tymczasowym.
+
+STAGE_TITLES = {"devices": "Import fotoradarów", "sections": "Import OPP", "database": "Generowanie SQLite"}
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Buduje bazę fotoradarów Radar Alert z ekstraktu OSM.")
-    parser.add_argument("--pbf", help="gotowy plik .osm.pbf (pomija pobieranie)")
-    parser.add_argument("--url", help=f"adres ekstraktu (domyślnie {DEFAULT_URL}); z --pbf: adres, z którego pochodzi plik")
-    parser.add_argument("--refresh", action="store_true", help="pobierz ekstrakt ponownie, nawet jeśli już jest")
-    parser.add_argument("--cache-dir", default=str(DEFAULT_CACHE), help="gdzie trzymać pobrany ekstrakt")
-    parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help="plik wynikowej bazy SQLite")
-    parser.add_argument("--report-dir", default=str(DEFAULT_REPORT_DIR), help="katalog na raport i manifest")
-    args = parser.parse_args()
+def save_stage(path: Path, data: dict) -> None:
+    with open(path, "wb") as out:
+        pickle.dump(data, out, protocol=pickle.HIGHEST_PROTOCOL)
 
-    pbf, source_url = resolve_pbf(args)
+
+def load_stage(path: Path, previous: str) -> dict:
+    if not path.is_file():
+        sys.exit(f"Błąd: brak {path.name} — najpierw uruchom etap „{previous}”.")
+    with open(path, "rb") as source:
+        return pickle.load(source)
+
+
+def stage_devices(work: Path, pbf: Path, source_url: str, source_name: str) -> None:
+    replication_timestamp = read_header_timestamp(pbf)
+    print(f"Ekstrakt: {pbf.name} ({pbf.stat().st_size / 1e6:,.0f} MB), źródło: {source_name}, "
+          f"stan danych OSM: {replication_timestamp or 'nieznany'}", flush=True)
     stats: Counter = Counter()
-    cameras, relations, members, ways, replication_timestamp = read_osm(pbf)
+    cameras, relations = read_cameras_and_relations(pbf)
+    print(f"Znalezione w OSM: {len(cameras)} punktów highway=speed_camera, {len(relations)} relacji enforcement",
+          flush=True)
     boundary = read_country_boundary(pbf, COUNTRY_CODE)
+    print(f"Granica kraju: {boundary.ring_count} obrysów, {boundary.vertex_count} wierzchołków", flush=True)
+    members = read_nodes(pbf, relation_node_ids(relations) - cameras.keys(), "punkty należące do relacji")
     devices = build_devices(cameras, relations, members, boundary, stats)
     devices = merge_duplicates(devices, stats)
+    print(f"Fotoradary po filtrach i połączeniu duplikatów: {len(devices)} "
+          f"(odrzucone poza Polską: {stats['odrzucone_poza_granica_polski']})", flush=True)
+    save_stage(work / "devices.pkl", {
+        "pbf_name": pbf.name, "pbf_path": str(pbf), "source_url": source_url, "source_name": source_name,
+        "replication_timestamp": replication_timestamp, "cameras": cameras, "relations": relations,
+        "members": members, "boundary": boundary, "devices": devices, "stats": stats,
+    })
+
+
+def stage_sections(work: Path) -> None:
+    base = load_stage(work / "devices.pkl", "devices")
+    pbf = Path(base["pbf_path"])
+    stats: Counter = Counter()
+    relations = base["relations"]
+    average = [r for r in relations if "average_speed" in enforcement_kinds(r.tags)]
+    print(f"Relacje odcinkowych pomiarów prędkości (enforcement=average_speed): {len(average)}", flush=True)
+    ways = read_section_ways(pbf, relations)
+    known = base["members"].keys() | base["cameras"].keys()
+    way_nodes = read_nodes(pbf, {ref for way in ways.values() for ref in way.nodes} - known, "punkty linii odcinków")
+    nodes = {**base["members"], **way_nodes, **base["cameras"]}
+    timestamp = base["replication_timestamp"]
     # Data danych źródłowych — do oceny start_date (urządzenie jeszcze nie działa).
     source_date = (
-        datetime.strptime(replication_timestamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        if replication_timestamp else datetime.now(timezone.utc)
+        datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if timestamp else datetime.now(timezone.utc)
     )
-    sections = build_sections(relations, ways, {**members, **cameras}, boundary, source_date, stats)
+    sections = build_sections(relations, ways, nodes, base["boundary"], source_date, stats)
+    print(f"OPP: {stats['opp_status_verified']} obsługiwanych, {stats['opp_status_incomplete']} do weryfikacji, "
+          f"{stats['opp_status_rejected']} odrzuconych", flush=True)
+    save_stage(work / "sections.pkl", {"sections": sections, "stats": stats})
+
+
+def stage_database(args: argparse.Namespace, work: Path) -> None:
+    base = load_stage(work / "devices.pkl", "devices")
+    part = load_stage(work / "sections.pkl", "sections")
+    stats: Counter = base["stats"] + part["stats"]
+    devices, sections = base["devices"], part["sections"]
+    replication_timestamp = base["replication_timestamp"]
+    source_url = base["source_url"]
 
     imported_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     meta = {
         "schema_version": str(SCHEMA_VERSION),
-        "region": "PL",
+        "region": COUNTRY_CODE,
         "source": "OpenStreetMap",
+        "source_provider": base["source_name"],
         "source_url": source_url,
-        "source_file": pbf.name,
+        "source_file": base["pbf_name"],
         "source_timestamp": replication_timestamp or "",
         "imported_at": imported_at,
         "license": "ODbL 1.0",
@@ -891,10 +973,13 @@ def main() -> None:
         ],
     }
     (report_dir / "import_report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+    print_summary(meta, output, stats, report_dir)
 
+
+def print_summary(meta: dict[str, str], output: Path, stats: Counter, report_dir: Path) -> None:
     print()
-    print(f"Źródło: {source_url}")
-    print(f"Stan danych OSM: {replication_timestamp or 'nieznany'}; import: {imported_at}")
+    print(f"Źródło: {meta['source_provider']} — {meta['source_url']}")
+    print(f"Stan danych OSM: {meta['source_timestamp'] or 'nieznany'}; import: {meta['imported_at']}")
     print(f"Baza: {output} ({output.stat().st_size / 1024:.0f} kB)")
     print()
     print(f"  Zapisane urządzenia:            {stats['zapisane_urzadzenia']}")
@@ -923,7 +1008,57 @@ def main() -> None:
         if key.startswith(("opp_incomplete_przyczyna_", "opp_rejected_przyczyna_")):
             print(f"      {key.split('_przyczyna_')[1]}: {value}")
     print()
-    print(f"Pełny raport: {report_dir / 'import_report.json'}")
+    print(f"Pełny raport: {report_dir / 'import_report.json'}", flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Buduje bazę fotoradarów Radar Alert z ekstraktu OSM.")
+    parser.add_argument("--pbf", help="gotowy plik .osm.pbf (pomija pobieranie)")
+    parser.add_argument("--url", help="adres ekstraktu (domyślnie źródła z pipeline.json); z --pbf: adres, "
+                                      "z którego pochodzi plik")
+    parser.add_argument("--source-name", help="nazwa dostawcy ekstraktu (np. Geofabrik) — trafia do metadanych")
+    parser.add_argument("--refresh", action="store_true", help="pobierz ekstrakt ponownie, nawet jeśli już jest")
+    parser.add_argument("--cache-dir", default=str(DEFAULT_CACHE), help="gdzie trzymać pobrany ekstrakt")
+    parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help="plik wynikowej bazy SQLite")
+    parser.add_argument("--report-dir", default=str(DEFAULT_REPORT_DIR), help="katalog na raport i manifest")
+    parser.add_argument("--config", default=str(osm_download.DEFAULT_CONFIG), help="źródła i limity (pipeline.json)")
+    parser.add_argument("--stage", choices=["all", *STAGE_TITLES], default="all",
+                        help="etap importu (w GitHub Actions każdy jest osobnym krokiem)")
+    parser.add_argument("--work-dir", help="katalog na wyniki pośrednie etapów (wymagany dla --stage innego niż all)")
+    args = parser.parse_args()
+
+    _, _, processing = osm_download.load_config(Path(args.config))
+    PassProgress.interval = float(processing.get("progress_interval_s", 15))
+    budget_s = float(processing.get("budget_s", 1200))
+
+    with tempfile.TemporaryDirectory(prefix="radar-import-") as temporary:
+        if args.stage == "all":
+            work = Path(temporary)
+        elif args.work_dir:
+            work = Path(args.work_dir)
+            work.mkdir(parents=True, exist_ok=True)
+        else:
+            sys.exit("Błąd: --stage wymaga --work-dir.")
+        # Pobieranie (jeśli potrzebne) ma własne limity i nie zużywa limitu przetwarzania.
+        source = resolve_pbf(args) if args.stage in ("all", "devices") else None
+        budget = ProcessingBudget(work, budget_s)
+        stages = list(STAGE_TITLES) if args.stage == "all" else [args.stage]
+        try:
+            for stage in stages:
+                with osm_download.Stage(STAGE_TITLES[stage]):
+                    budget.arm()
+                    try:
+                        if stage == "devices":
+                            stage_devices(work, *source)
+                        elif stage == "sections":
+                            stage_sections(work)
+                        else:
+                            stage_database(args, work)
+                    finally:
+                        budget.disarm()
+        except ProcessingTimeout as error:
+            osm_download.annotate_error(str(error))
+            sys.exit(1)
 
 
 if __name__ == "__main__":

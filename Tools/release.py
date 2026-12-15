@@ -403,6 +403,8 @@ def command_validate(args: argparse.Namespace) -> int:
         "dataVersion": data_version(current["meta"]["imported_at"]),
         "generatedAt": current["meta"]["imported_at"],
         "osmDataTimestamp": current["meta"].get("source_timestamp"),
+        "sourceProvider": current["meta"].get("source_provider") or "nieznany",
+        "sourceUrl": current["meta"].get("source_url") or "",
         "schemaVersion": current["schema"],
         "deviceCount": devices,
         "sectionCount": sections,
@@ -452,13 +454,22 @@ def command_manifest(args: argparse.Namespace) -> int:
         "sha256": sha256_file(database),
         "contentDigest": summary["contentDigest"],
         "keyId": key_id_for(public_key),
-        "source": "OpenStreetMap — ekstrakt Polski z Geofabrik (download.geofabrik.de)",
+        "source": source_description(summary),
         "license": "ODbL-1.0",
         "attribution": "© OpenStreetMap contributors",
     }
     Path(args.out).write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
     print(json.dumps(manifest, indent=2, ensure_ascii=False))
     return 0
+
+
+def source_description(summary: dict) -> str:
+    """Opis źródła do manifestu: dostawca ekstraktu i jego serwer (np. Geofabrik, download.geofabrik.de)."""
+    from urllib.parse import urlsplit
+
+    provider = summary.get("sourceProvider") or "nieznany"
+    host = urlsplit(summary.get("sourceUrl") or "").hostname
+    return f"OpenStreetMap — ekstrakt Polski: {provider}" + (f" ({host})" if host else "")
 
 
 def command_sign(args: argparse.Namespace) -> int:
@@ -540,7 +551,8 @@ def command_changelog(args: argparse.Namespace) -> int:
         f"- Dane OSM: {manifest['osmDataTimestamp']}\n- Wygenerowano: {manifest['generatedAt']}\n"
         f"- Fotoradary: {manifest['deviceCount']}, odcinkowe pomiary (zweryfikowane): {manifest['sectionCount']}\n"
         f"- Zmiany: {detail}\n- SHA-256: `{manifest['sha256']}`\n- Klucz podpisu: `{manifest['keyId']}`\n\n"
-        f"Dane: © OpenStreetMap contributors, ekstrakt Geofabrik. Baza jest udostępniana na licencji "
+        f"Dane: © OpenStreetMap contributors, ekstrakt: {manifest['source'].split('ekstrakt Polski: ')[-1]}. "
+        f"Baza jest udostępniana na licencji "
         f"Open Database License 1.0 (ODbL) — zob. DATA_LICENSE.md.\n"
     )
     Path(args.notes).write_text(notes)

@@ -5,7 +5,9 @@ w Polsce dla prywatnej aplikacji iOS **Radar Alert**. Repozytorium zawiera wył�
 importu, testy, konfigurację GitHub Actions, dokumentację i publiczne wydania bazy.
 Kodu aplikacji iOS tu nie ma.
 
-Dane: **© OpenStreetMap contributors**, ekstrakt Polski z [Geofabrik](https://download.geofabrik.de/).
+Dane: **© OpenStreetMap contributors**, ekstrakt Polski z [Geofabrik](https://download.geofabrik.de/)
+albo — gdy Geofabrik jest niedostępny lub zbyt wolny — z [OpenStreetMap France](https://download.openstreetmap.fr/extracts/europe/)
+(źródło każdego wydania jest zapisane w jego manifeście).
 Baza jest udostępniana na licencji **ODbL 1.0** — szczegóły w [DATA_LICENSE.md](DATA_LICENSE.md).
 
 ## Jak to działa
@@ -14,8 +16,16 @@ Baza jest udostępniana na licencji **ODbL 1.0** — szczegóły w [DATA_LICENSE
    (poniedziałek, 04:17 UTC) albo ręcznie: zakładka *Actions* → *Generowanie bazy* → *Run workflow*.
 2. Zadanie **build** (bez sekretów, tylko odczyt repozytorium):
    - uruchamia testy narzędzi,
-   - pobiera `poland-latest.osm.pbf` (ok. 2 GB) i sprawdza go sumą MD5 publikowaną przez Geofabrik,
-   - uruchamia importer [`Tools/build_radar_db.py`](Tools/build_radar_db.py),
+   - **diagnostyka połączenia**: DNS (IPv4 i IPv6), połączenie TCP z każdym adresem serwera, nagłówki HTTP,
+   - **suma kontrolna i wybór źródła** ([`Tools/osm_download.py`](Tools/osm_download.py)): rozwiązuje
+     przekierowanie `poland-latest` → plik z datą, pobiera jego `.md5`, mierzy prędkość pobierania
+     (pierwsze 16 MB) i wybiera pierwsze źródło z [`pipeline.json`](pipeline.json), które zmieści pobranie
+     w połowie limitu czasu; źródło bez sumy kontrolnej nigdy nie jest używane,
+   - **pobranie ekstraktu** (ok. 2–2,5 GB) z postępem co 15 s (procent, MB, prędkość, pozostały czas),
+     wznawianiem przerwanego transferu i kontrolą MD5 po każdej próbie,
+   - **weryfikacja integralności**: ponownie MD5 i rozmiar, czytelny nagłówek PBF z datą danych,
+   - **import fotoradarów**, **import OPP**, **generowanie SQLite** — trzy osobne kroki importera
+     [`Tools/build_radar_db.py`](Tools/build_radar_db.py) z postępem każdego przebiegu po pliku,
    - sprawdza bazę: integralność SQLite, schemat, wymagane tabele, metadane, współrzędne,
      geometrię OPP, zgodność liczby rekordów z metadanymi, wiek danych OSM i progi jakości,
    - porównuje **znormalizowaną treść rekordów** z ostatnim wydaniem (bez dat edycji w OSM
@@ -29,7 +39,42 @@ Baza jest udostępniana na licencji **ODbL 1.0** — szczegóły w [DATA_LICENSE
    gdy nie trwa monitorowanie ani pomiar.
 
 Nieudany import lub kontrola kończy workflow błędem — nic nie jest publikowane, a ostatnie
-poprawne wydanie zostaje bez zmian. GitHub wysyła wtedy e-mail do właściciela repozytorium.
+poprawne wydanie zostaje bez zmian. Zadanie **notify** otwiera wtedy zgłoszenie
+„Automatyczne generowanie bazy nie powiodło się” w *Issues* (powiadomienie GitHub do właściciela;
+kolejne niepowodzenia dopisują komentarz), a pierwsze udane uruchomienie je zamyka.
+Ręcznie anulowane uruchomienie nie wywołuje powiadomienia.
+
+## Limity czasu i pobieranie
+
+Wszystkie wartości są w [`pipeline.json`](pipeline.json) (sekcje `network` i `processing`; źródła
+i limit rozmiaru osobno dla każdego regionu w `regions`):
+
+| Parametr | Wartość | Znaczenie |
+|---|---|---|
+| `connect_timeout_s` | 30 s | nawiązanie połączenia (TCP + TLS) ze wszystkimi adresami serwera łącznie |
+| `checksum_timeout_s` | 60 s | całe pobranie pliku `.md5` (z przekierowaniami) |
+| `stall_timeout_s` | 120 s | najdłuższy czas bez żadnych nowych danych w trakcie pobierania |
+| `download_budget_s` | 20 min | łączny czas pobierania ekstraktu **wraz z ponowieniami i przerwami** |
+| `attempts`, `retry_delays_s` | 3; 20 s, 60 s | liczba prób i rosnące przerwy między nimi |
+| `ip_version` | `4` | runnery GitHub nie mają trasy IPv6 (tylko adres lokalny łącza) |
+| `processing.budget_s` | 20 min | łączny czas trzech kroków importu (czas startu zapisany w katalogu roboczym) |
+| zadanie `build` | 45 min | `timeout-minutes` całego importu i kontroli jakości |
+
+Przekroczenie limitu kończy krok jednoznacznym komunikatem (także jako adnotacja w podsumowaniu
+uruchomienia), niekompletne pliki są usuwane, a podsumowanie uruchomienia pokazuje czas każdego etapu.
+Ponowienie nie zeruje łącznego limitu.
+
+**Dlaczego (diagnoza z 15.12.2026):** wcześniejsze uruchomienia kończyły się błędem
+`[Errno 101] Network is unreachable`. Runnery GitHub nie mają trasy IPv6, a `urllib` przy wielu adresach
+serwera zgłasza tylko błąd ostatniego (IPv6) — ukrywając, że w tym czasie serwery Geofabrik odrzucały też
+połączenia IPv4 (`curl -4`: *Couldn't connect to server* po 0,7 s, zmiennie w czasie). Gdy połączenie się
+udawało, Geofabrik wysyłał dane bardzo wolno (ok. 0,8 MB/s, czyli ok. 45 min na 2,1 GB) — stąd ponad
+52 minuty kroku bez żadnego wpisu w logu (Python buforował wyjście). Zapasowe źródło OpenStreetMap France
+pobierało ten sam region z runnera z prędkością ok. 23,6 MB/s.
+
+**Inny kraj UE:** dodaj wpis w `regions` (źródła z adresami `.md5`, kod kraju, plik progów jakości)
+i ustaw `region`. Obecnie skonfigurowana i publikowana jest wyłącznie Polska; importer filtruje według
+granicy Polski (`COUNTRY_CODE`), więc inny kraj wymaga też własnych progów jakości.
 
 ## Wydanie
 
@@ -56,7 +101,7 @@ Każde wydanie zawiera trzy pliki:
   "sha256": "…",
   "contentDigest": "…",
   "keyId": "radar-ed25519-…",
-  "source": "OpenStreetMap — ekstrakt Polski z Geofabrik (download.geofabrik.de)",
+  "source": "OpenStreetMap — ekstrakt Polski: Geofabrik (download.geofabrik.de)",
   "license": "ODbL-1.0",
   "attribution": "© OpenStreetMap contributors"
 }
@@ -84,7 +129,7 @@ w OSM usuwane i scalane — dlatego progi dotyczą tylko zmian podejrzanie duży
 | `max_device_drop_percent` | 10 | Tygodniowe zmiany w OSM to pojedyncze urządzenia. Spadek o >10% w tydzień to prawie zawsze masowa edycja lub wandalizm. |
 | `max_section_drop_percent` | 15 | OPP jest mniej, a jedna edycja relacji może unieważnić kilka odcinków — próg nieco luźniejszy. |
 | `max_device_growth_percent`, `max_section_growth_percent` | 50 | Nagły wzrost zwykle oznacza błąd filtra granicy (urządzenia z krajów sąsiednich). |
-| `max_osm_age_days` | 10 | Geofabrik aktualizuje ekstrakt codziennie. Starszy plik oznacza problem po stronie źródła. |
+| `max_osm_age_days` | 10 | Oba źródła aktualizują ekstrakt codziennie. Starszy plik oznacza problem po stronie źródła. |
 | `min_section_length_m` / `max_section_length_m` | 200 / 60000 | Te same granice co walidator OPP w importerze. |
 | `max_database_bytes` | 20 MiB | Obecna baza ma ok. 0,6 MB; aplikacja nie pobierze większego pliku. |
 | `bounding_box` | 48,9–55,0° N, 14,0–24,3° E | Prostokąt otaczający Polskę; importer dodatkowo filtruje według granicy z OSM. |
@@ -109,20 +154,23 @@ z opcją **allow_drop**. Opcja **force_publish** publikuje bazę mimo braku zmia
   - zakładka *Actions* pokaże baner o wyłączonym workflow; włączenie: *Actions* → *Generowanie bazy* →
     *Enable workflow* albo `gh workflow enable build-database.yml --repo <właściciel>/radar-alert-data`;
   - po włączeniu warto od razu uruchomić workflow ręcznie (*Run workflow*).
-- Nieudane uruchomienie (np. błąd importu) GitHub zgłasza e-mailem właścicielowi.
+- Nieudane uruchomienie otwiera zgłoszenie w *Issues* (zadanie `notify`); dodatkowo GitHub wysyła
+  e-mail o nieudanym uruchomieniu zgodnie z ustawieniami powiadomień konta.
 
 ## Koszty
 
 Publiczne repozytorium korzysta ze standardowych runnerów GitHub (`ubuntu-24.04`: 4 CPU, 16 GB RAM,
-14 GB SSD) bezpłatnie i bez limitu minut. Pojedyncze zadanie może trwać do 6 godzin; import trwa
-kilkanaście minut. Wydania (kilka MB tygodniowo) mieszczą się w darmowym hostingu GitHub Releases.
-Ekstrakty Geofabrik są udostępniane bezpłatnie; workflow pobiera jeden plik raz w tygodniu.
+14 GB SSD) bezpłatnie i bez limitu minut. Zadanie importu ma limit 45 minut. Wydania (kilka MB
+tygodniowo) mieszczą się w darmowym hostingu GitHub Releases. Ekstrakty Geofabrik i OpenStreetMap France
+są udostępniane bezpłatnie; workflow pobiera jeden plik raz w tygodniu, jednym połączeniem.
 
 ## Bezpieczeństwo
 
 - Klucz prywatny jest wyłącznie sekretem `RADAR_SIGNING_KEY` środowiska `release`; workflow nigdy
   nie zapisuje go na dysk ani do logów. Szczegóły, kopia zapasowa i rotacja: [SECURITY.md](SECURITY.md).
-- `GITHUB_TOKEN` ma domyślnie brak uprawnień; build — tylko odczyt, publish — zapis treści.
+- `GITHUB_TOKEN` ma domyślnie brak uprawnień; build — tylko odczyt, publish — zapis treści,
+  notify — wyłącznie zgłoszenia (Issues).
+- Ekstrakt jest pobierany wyłącznie przez HTTPS (także po przekierowaniach) i odrzucany bez zgodnej sumy MD5.
 - Zewnętrzne akcje są przypięte do zweryfikowanych commitów (komentarz obok podaje wersję).
 - Workflow generowania nie reaguje na pull requesty; testy PR działają bez sekretów.
 - Zależności Python mają przypięte wersje i są instalowane wyłącznie z gotowych pakietów binarnych.
@@ -133,6 +181,7 @@ Ekstrakty Geofabrik są udostępniane bezpłatnie; workflow pobiera jeden plik r
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m unittest discover -s Tools -p "test_*.py"
 .venv/bin/python Tools/build_radar_db.py --refresh          # pobiera ~2 GB, wynik w Tools/out/
+.venv/bin/python Tools/osm_download.py diagnose --plan-dir /tmp/osm   # sama diagnostyka połączenia
 .venv/bin/python Tools/release.py validate --db Tools/out/radars.sqlite --quality quality.json --summary Tools/out/summary.json
 ```
 

@@ -9,9 +9,15 @@ Plik `radars.sqlite` publikowany w GitHub Releases tego repozytorium jest **baz�
 
 **Atrybucja:** © OpenStreetMap contributors — <https://www.openstreetmap.org/copyright>
 
-**Źródło:** ekstrakt Polski `poland-latest.osm.pbf` udostępniany bezpłatnie przez Geofabrik GmbH
-(<https://download.geofabrik.de/europe/poland.html>), codziennie aktualizowana kopia danych
-OpenStreetMap. Geofabrik nie jest autorem danych; dane pozostają © OpenStreetMap contributors (ODbL).
+**Źródło:** codziennie aktualizowany ekstrakt Polski danych OpenStreetMap, pobierany z jednego z dwóch
+bezpłatnych serwerów (kolejność i adresy w `pipeline.json`; dostawca każdego wydania jest zapisany
+w polu `source` jego `manifest.json` i w metadanych bazy `source_provider`, `source_url`):
+
+- Geofabrik GmbH — `poland-latest.osm.pbf` (<https://download.geofabrik.de/europe/poland.html>),
+- OpenStreetMap France — `poland.osm.pbf` (<https://download.openstreetmap.fr/extracts/europe/>),
+  używany, gdy Geofabrik jest niedostępny albo zbyt wolny.
+
+Żaden z dostawców nie jest autorem danych; dane pozostają © OpenStreetMap contributors (ODbL).
 
 **Sposób wygenerowania:** baza powstaje automatycznie, bez ręcznych zmian, skryptem
 [`Tools/build_radar_db.py`](Tools/build_radar_db.py) (z modułem `Tools/osm_sections.py`) uruchamianym

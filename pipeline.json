@@ -1,0 +1,42 @@
+{
+  "region": "poland",
+  "regions": {
+    "poland": {
+      "name": "Polska",
+      "country_code": "PL",
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/poland/poland-latest.osm.pbf",
+          "checksum_urls": ["{final_url}.md5", "{url}.md5"]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/poland.osm.pbf",
+          "checksum_urls": ["{url}.md5"]
+        }
+      ]
+    }
+  },
+  "network": {
+    "ip_version": "4",
+    "connect_timeout_s": 30,
+    "checksum_timeout_s": 60,
+    "stall_timeout_s": 120,
+    "download_budget_s": 1200,
+    "attempts": 3,
+    "retry_delays_s": [20, 60],
+    "progress_interval_s": 15,
+    "probe_bytes": 16777216,
+    "probe_timeout_s": 30,
+    "max_share_of_budget": 0.5,
+    "max_redirects": 5,
+    "user_agent": "radar-alert-data-builder/1.1 (+https://github.com/kapsel2000/radar-alert-data)"
+  },
+  "processing": {
+    "budget_s": 1200,
+    "progress_interval_s": 15
+  }
+}
