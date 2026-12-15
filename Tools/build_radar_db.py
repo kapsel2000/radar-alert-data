@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import tempfile
+import time
 import json
 import math
 import os
@@ -36,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import osm_sections  # noqa: E402  (moduł obok skryptu)
 
 SCHEMA_VERSION = 2  # 1: fotoradary (Etap 2); 2: + odcinkowe pomiary prędkości (Etap 3)
-DEFAULT_URL = "https://download.geofabrik.de/europe/poland-latest.osm.pbf"
+DEFAULT_URL = "https://download.geofabrik.de/europe/poland/poland-latest.osm.pbf"
 TOOLS_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = TOOLS_DIR.parent
 APP_RESOURCES = PROJECT_DIR / "RadarAlert" / "Resources"
@@ -209,26 +210,43 @@ class Device:
 # --------------------------------------------------------------------------- pobieranie
 
 
-def download(url: str, target: Path) -> None:
+class DownloadError(Exception):
+    """Błąd pobierania, po którym warto spróbować ponownie (sieć, przerwany transfer, zmiana pliku)."""
+
+
+def download(url: str, target: Path, attempts: int = 3) -> None:
     """Pobiera ekstrakt i sprawdza go sumą MD5 publikowaną przez Geofabrik obok pliku (``.md5``).
 
-    Plik powstaje najpierw jako tymczasowy w katalogu docelowym i dopiero po sprawdzeniu sumy
-    jest przenoszony pod właściwą nazwę — przerwane pobieranie nie zostawia „gotowego” pliku.
+    Przejściowe błędy sieci i niezgodna suma (np. plik podmieniony w trakcie pobierania)
+    są ponawiane do ``attempts`` razy z rosnącą przerwą.
     """
     if not url.lower().startswith("https://"):
         sys.exit(f"Błąd: ekstrakt pobieramy wyłącznie przez HTTPS ({url}).")
+    for attempt in range(1, attempts + 1):
+        try:
+            download_once(url, target)
+            return
+        except DownloadError as error:
+            print(f"Próba {attempt}/{attempts} nieudana: {error}")
+            if attempt == attempts:
+                sys.exit(f"Błąd: nie udało się pobrać ekstraktu: {error}")
+            time.sleep(30 * attempt)
+
+
+def download_once(url: str, target: Path) -> None:
+    """Jedna próba. Plik powstaje najpierw jako tymczasowy w katalogu docelowym i dopiero po
+    sprawdzeniu sumy jest przenoszony pod właściwą nazwę — przerwane pobieranie nie zostawia
+    „gotowego” pliku."""
     target.parent.mkdir(parents=True, exist_ok=True)
     headers = {"User-Agent": "radar-alert-data-builder/1.0"}
-
-    expected_md5 = None
     try:
         request = urllib.request.Request(url + ".md5", headers=headers)
         with urllib.request.urlopen(request, timeout=DOWNLOAD_TIMEOUT_S) as response:
             expected_md5 = response.read(1024).decode("ascii", "replace").split()[0].lower()
-    except Exception as error:  # noqa: BLE001 — brak sumy jest błędem krytycznym poniżej
-        sys.exit(f"Błąd: nie udało się pobrać sumy kontrolnej {url}.md5: {error}")
-    if not re.fullmatch(r"[0-9a-f]{32}", expected_md5 or ""):
-        sys.exit("Błąd: plik .md5 ma nieoczekiwany format.")
+    except (OSError, IndexError) as error:
+        raise DownloadError(f"suma kontrolna {url}.md5: {error}") from error
+    if not re.fullmatch(r"[0-9a-f]{32}", expected_md5):
+        raise DownloadError("plik .md5 ma nieoczekiwany format")
 
     print(f"Pobieranie {url}")
     request = urllib.request.Request(url, headers=headers)
@@ -251,11 +269,13 @@ def download(url: str, target: Path) -> None:
                     print(f"\r  {done / 1e6:,.0f} / {total / 1e6:,.0f} MB", end="", flush=True)
         print(f"  pobrano {done / 1e6:,.0f} MB")
         if total and done != total:
-            sys.exit(f"Błąd: pobieranie przerwane ({done} z {total} B).")
+            raise DownloadError(f"pobieranie przerwane ({done} z {total} B)")
         if digest.hexdigest() != expected_md5:
-            sys.exit("Błąd: suma MD5 pobranego ekstraktu nie zgadza się z plikiem .md5 z Geofabrik.")
+            raise DownloadError("suma MD5 pobranego pliku nie zgadza się z plikiem .md5 z Geofabrik")
         print(f"  suma MD5 zgodna: {expected_md5}")
         os.replace(partial, target)
+    except OSError as error:
+        raise DownloadError(str(error)) from error
     finally:
         partial.unlink(missing_ok=True)
 

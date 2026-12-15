@@ -30,7 +30,7 @@ concurrency:
 
 env:
   PYTHON_VERSION: "3.13"
-  PBF_URL: "https://download.geofabrik.de/europe/poland-latest.osm.pbf"
+  PBF_URL: "https://download.geofabrik.de/europe/poland/poland-latest.osm.pbf"
   MIN_APP_VERSION: "1.0"
 
 jobs:
