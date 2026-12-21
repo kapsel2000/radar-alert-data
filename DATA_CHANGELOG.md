@@ -5,4 +5,5 @@ Wydanie powstaje tylko wtedy, gdy zmieniła się treść rekordów (nie same met
 
 | Wydanie | Dane OSM | Fotoradary | Odcinkowe pomiary | Zmiany względem poprzedniego |
 |---|---|---|---|---|
+| data-20261221051527 | 2026-12-21 | 613 | 218 | fotoradary +0 / −0 / zmienione 1; odcinki +0 / −0 / zmienione 4 |
 | data-20261215201725 | 2026-12-15 | 613 | 218 | pierwsze wydanie |
