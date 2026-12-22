@@ -406,7 +406,7 @@ def read_country_boundary(pbf: Path, country_code: str, partial: bool = False) -
     """Odczytuje granicę kraju z ekstraktu: relacja administracyjna z ISO3166-1 = kod kraju.
 
     ``partial``: część kraju leży poza ekstraktem (np. terytoria zamorskie). Pierścienie, których linii
-    w ogóle nie ma, są pomijane; pierścień przerwany w środku nadal jest błędem."""
+    w ogóle nie ma, są pomijane, a krótkie przerwy domykane prostą (zob. ``assemble_rings``)."""
     import osmium
 
     way_ids: list[int] = []
@@ -443,11 +443,24 @@ def read_country_boundary(pbf: Path, country_code: str, partial: bool = False) -
     if not ways or (missing_ways and not partial) or len(coordinates) != len(node_ids):
         sys.exit("Błąd: granica kraju w ekstrakcie jest niekompletna — nie da się odfiltrować kraju.")
 
-    # Składanie linii w zamknięte pierścienie (linie łączą się końcami, w dowolnym zwrocie).
+    return Boundary(assemble_rings(ways, coordinates, partial))
+
+
+# Najdłuższa przerwa w granicy, którą wolno domknąć prostą (linie morskie ucięte na krawędzi ekstraktu).
+MAX_BOUNDARY_GAP_M = 150_000.0
+
+
+def assemble_rings(
+    ways: dict[int, list[int]], coordinates: dict[int, tuple[float, float]], partial: bool = False
+) -> list[list[tuple[float, float]]]:
+    """Składa linie w zamknięte pierścienie (linie łączą się końcami, w dowolnym zwrocie).
+
+    ``partial``: gdy brakuje linii, koniec łańcucha jest łączony prostą z najbliższym innym wolnym końcem."""
     by_end: dict[int, list[int]] = defaultdict(list)
     for way_id, refs in ways.items():
         by_end[refs[0]].append(way_id)
         by_end[refs[-1]].append(way_id)
+    loose = {node for node, touching in by_end.items() if len(touching) % 2}
     unused = set(ways)
     rings: list[list[tuple[float, float]]] = []
     while unused:
@@ -455,13 +468,20 @@ def read_country_boundary(pbf: Path, country_code: str, partial: bool = False) -
         ring = list(ways[way_id])
         while ring[0] != ring[-1]:
             following = [w for w in by_end[ring[-1]] if w in unused]
-            if not following:
+            if following:
+                unused.remove(following[0])
+                refs = ways[following[0]]
+                ring.extend(refs[1:] if refs[0] == ring[-1] else reversed(refs[:-1]))
+                continue
+            loose.discard(ring[-1])
+            gaps = sorted((haversine_m(*coordinates[ring[-1]], *coordinates[node]), node) for node in loose)
+            if not partial or not gaps or gaps[0][0] > MAX_BOUNDARY_GAP_M:
                 sys.exit("Błąd: granica kraju nie tworzy zamkniętego obrysu.")
-            unused.remove(following[0])
-            refs = ways[following[0]]
-            ring.extend(refs[1:] if refs[0] == ring[-1] else reversed(refs[:-1]))
+            print(f"  przerwa w granicy domknięta prostą: {gaps[0][0] / 1000:.1f} km", flush=True)
+            loose.discard(gaps[0][1])
+            ring.append(gaps[0][1])
         rings.append([coordinates[ref] for ref in ring])
-    return Boundary(rings)
+    return rings
 
 
 class Boundary:

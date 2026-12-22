@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import osm_download  # noqa: E402
 
-CATCH_UP_DAYS = 8
+CATCH_UP_DAYS = 7.5  # nieudany import jest więc ponawiany już następnego dnia
 DATABASE = "radars.sqlite"
 
 

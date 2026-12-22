@@ -367,7 +367,7 @@ jobs:
           body="Uruchomienie ($EVENT) zakończyło się błędem: import krajów — $IMPORT, kontrola jakości — $BUILD, publikacja — $PUBLISH.
           Szczegóły i komunikat błędu: $RUN_URL
 
-          Nieudany kraj zachowuje w wydaniu poprzednią bazę, a jego import jest ponawiany, gdy baza ma ponad 8 dni.
+          Nieudany kraj zachowuje w wydaniu poprzednią bazę, a jego import jest ponawiany codziennie.
           Gdy nie powiodła się kontrola jakości lub publikacja, zostaje ostatnie poprawne wydanie.
           Ponowne uruchomienie: Actions → Generowanie bazy → Run workflow."
           if [ -n "$open" ]; then

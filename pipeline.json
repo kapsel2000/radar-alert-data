@@ -17,7 +17,6 @@
     "spain",
     "canary-islands",
     "portugal",
-    "azores",
     "austria",
     "czech-republic",
     "slovakia",
@@ -349,25 +348,6 @@
           ]
         }
       ],
-      "partial_boundary": true
-    },
-    "azores": {
-      "name": "Azory",
-      "country_code": "PT-20",
-      "weekday": 5,
-      "quality": "quality.json",
-      "max_extract_bytes": 4294967296,
-      "sources": [
-        {
-          "name": "Geofabrik",
-          "url": "https://download.geofabrik.de/europe/azores/azores-latest.osm.pbf",
-          "checksum_urls": [
-            "{final_url}.md5",
-            "{url}.md5"
-          ]
-        }
-      ],
-      "boundary_iso": "PT",
       "partial_boundary": true
     },
     "austria": {

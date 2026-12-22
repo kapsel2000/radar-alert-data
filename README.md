@@ -1,19 +1,21 @@
 # radar-alert-data
 
 Automatycznie generowana baza stacjonarnych fotoradarów i odcinkowych pomiarów prędkości (OPP)
-w Polsce i w Niemczech dla prywatnej aplikacji iOS **Radar Alert**. Repozytorium zawiera wyłącznie narzędzia
+w 27 krajach Unii Europejskiej dla prywatnej aplikacji iOS **Radar Alert**. Repozytorium zawiera wyłącznie narzędzia
 importu, testy, konfigurację GitHub Actions, dokumentację i publiczne wydania bazy.
 Kodu aplikacji iOS tu nie ma.
 
-Dane: **© OpenStreetMap contributors**, ekstrakty Polski i Niemiec z [Geofabrik](https://download.geofabrik.de/)
+Dane: **© OpenStreetMap contributors**, ekstrakty krajów z [Geofabrik](https://download.geofabrik.de/)
 albo — gdy Geofabrik jest niedostępny lub zbyt wolny — z [OpenStreetMap France](https://download.openstreetmap.fr/extracts/europe/)
 (źródło każdego wydania jest zapisane w jego manifeście).
 Baza jest udostępniana na licencji **ODbL 1.0** — szczegóły w [DATA_LICENSE.md](DATA_LICENSE.md).
 
 ## Jak to działa
 
-1. Workflow [Generowanie bazy](.github/workflows/build-database.yml) uruchamia się raz w tygodniu
-   (poniedziałek, 04:17 UTC) albo ręcznie: zakładka *Actions* → *Generowanie bazy* → *Run workflow*.
+1. Workflow [Generowanie bazy](.github/workflows/build-database.yml) uruchamia się codziennie o 04:17 UTC
+   albo ręcznie: zakładka *Actions* → *Generowanie bazy* → *Run workflow* (pole `regions`: puste = plan dnia,
+   `wszystkie` albo klucze krajów po przecinku). Zadanie **plan** wybiera kraje, które mają dziś swój dzień
+   (`weekday` w `pipeline.json`), oraz zaległe: bez bazy albo z bazą starszą niż 7,5 dnia (nieudany import jest ponawiany następnego dnia).
 2. Zadanie **import** (bez sekretów, tylko odczyt repozytorium) działa po kolei dla każdego kraju:
    - uruchamia testy narzędzi,
    - **diagnostyka połączenia**: DNS (IPv4 i IPv6), połączenie TCP z każdym adresem serwera, nagłówki HTTP,
@@ -21,13 +23,17 @@ Baza jest udostępniana na licencji **ODbL 1.0** — szczegóły w [DATA_LICENSE
      przekierowanie `poland-latest` → plik z datą, pobiera jego `.md5`, mierzy prędkość pobierania
      (pierwsze 16 MB) i wybiera pierwsze źródło z [`pipeline.json`](pipeline.json), które zmieści pobranie
      w połowie limitu czasu; źródło bez sumy kontrolnej nigdy nie jest używane,
-   - **pobranie ekstraktu** (Polska ok. 2–2,5 GB, Niemcy ok. 5–6 GB) z postępem co 15 s (procent, MB, prędkość, pozostały czas),
+   - **pobranie ekstraktu** (od 9 MB dla Malty do ok. 5–6 GB dla Niemiec i Francji) z postępem co 15 s (procent, MB, prędkość, pozostały czas),
      wznawianiem przerwanego transferu i kontrolą MD5 po każdej próbie,
    - **weryfikacja integralności**: ponownie MD5 i rozmiar, czytelny nagłówek PBF z datą danych,
    - **import fotoradarów**, **import OPP**, **generowanie SQLite** — trzy osobne kroki importera
      [`Tools/build_radar_db.py`](Tools/build_radar_db.py) z postępem każdego przebiegu po pliku,
-3. Zadanie **build** łączy bazy krajów w jedną ([`Tools/merge_regions.py`](Tools/merge_regions.py)):
-   - brak bazy któregokolwiek kraju przerywa pracę, więc błąd jednego kraju wstrzymuje całe wydanie,
+   - **kontrola jakości kraju**: progi i porównanie z jego poprzednią bazą. Dopiero po niej baza zostaje
+     artefaktem `region-<klucz>` (90 dni), z którego korzystają wydania do następnego importu.
+3. Zadanie **build** pobiera najnowsze poprawne bazy wszystkich krajów ([`Tools/region_artifacts.py`](Tools/region_artifacts.py))
+   i łączy je w jedną ([`Tools/merge_regions.py`](Tools/merge_regions.py)):
+   - nieudany import kraju nie wstrzymuje wydania: zostaje jego poprzednia baza, a import jest ponawiany,
+   - kraj bez żadnej bazy albo z danymi starszymi niż 45 dni wstrzymuje wydanie,
    - sprawdza bazę: integralność SQLite, schemat, wymagane tabele, metadane, współrzędne,
      geometrię OPP, zgodność liczby rekordów z metadanymi, wiek danych OSM i progi jakości,
    - porównuje **znormalizowaną treść rekordów** z ostatnim wydaniem (bez dat edycji w OSM
@@ -76,7 +82,8 @@ udawało, Geofabrik wysyłał dane bardzo wolno (ok. 0,8 MB/s, czyli ok. 45 min 
 pobierało ten sam region z runnera z prędkością ok. 23,6 MB/s.
 
 **Inny kraj:** dodaj wpis w `regions` (źródła z adresami `.md5`, kod kraju), klucz regionu w `publish`
-i w `matrix.region` workflow oraz progi kraju w `regions` pliku `quality.json`. Publikowane są Polska i Niemcy.
+oraz progi kraju w `regions` pliku `quality.json`. Publikowane są wszystkie kraje UE z Wyspami
+Kanaryjskimi, Maderą i Azorami, bez zamorskich departamentów Francji.
 Importer odrzuca obiekty poza granicą kraju odczytaną z tego samego ekstraktu.
 Zanim dodasz kraj, sprawdź jego przepisy o ostrzeganiu przed fotoradarami.
 
@@ -105,7 +112,7 @@ Każde wydanie zawiera trzy pliki:
   "sha256": "…",
   "contentDigest": "…",
   "keyId": "radar-ed25519-…",
-  "source": "OpenStreetMap — ekstrakty (PL, DE): Geofabrik (download.geofabrik.de)",
+  "source": "OpenStreetMap — ekstrakty (PL, LT, …): Geofabrik (download.geofabrik.de)",
   "license": "ODbL-1.0",
   "attribution": "© OpenStreetMap contributors"
 }
@@ -133,7 +140,8 @@ w OSM usuwane i scalane — dlatego progi dotyczą tylko zmian podejrzanie duży
 | `max_device_drop_percent` | 10 | Tygodniowe zmiany w OSM to pojedyncze urządzenia. Spadek o >10% w tydzień to prawie zawsze masowa edycja lub wandalizm. |
 | `max_section_drop_percent` | 15 | OPP jest mniej, a jedna edycja relacji może unieważnić kilka odcinków — próg nieco luźniejszy. |
 | `max_device_growth_percent`, `max_section_growth_percent` | 50 | Nagły wzrost zwykle oznacza błąd filtra granicy (urządzenia z krajów sąsiednich). |
-| `max_osm_age_days` | 10 | Oba źródła aktualizują ekstrakt codziennie. Starszy plik oznacza problem po stronie źródła. |
+| `max_region_age_days` | 45 | Najstarsze dane kraju w wydaniu (kraj, którego import długo się nie udaje). |
+| `max_osm_age_days` | 10 | Wiek danych przy imporcie kraju. Oba źródła aktualizują ekstrakt codziennie. Starszy plik oznacza problem po stronie źródła. |
 | `min_section_length_m` / `max_section_length_m` | 200 / 60000 | Te same granice co walidator OPP w importerze. |
 | `max_database_bytes` | 20 MiB | Obecna baza (Polska i Niemcy) ma ok. 1,5 MB; aplikacja nie pobierze większego pliku. |
 | `bounding_box` | osobno dla kraju | Prostokąt otaczający kraj; importer dodatkowo filtruje według granicy z OSM. |

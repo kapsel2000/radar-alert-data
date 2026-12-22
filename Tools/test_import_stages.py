@@ -78,6 +78,31 @@ class WriteDatabaseTests(unittest.TestCase):
         connection.close()
 
 
+class BoundaryRingTests(unittest.TestCase):
+    NODES = {1: (50.0, 19.0), 2: (50.0, 20.0), 3: (51.0, 20.0), 4: (51.0, 19.0)}
+    WAYS = {10: [1, 2], 11: [3, 2], 12: [3, 4], 13: [4, 1]}
+
+    def test_complete_boundary_is_closed(self):
+        rings = importer.assemble_rings(self.WAYS, self.NODES)
+        self.assertEqual(len(rings), 1)
+        self.assertTrue(importer.Boundary(rings).contains(50.5, 19.5))
+
+    def test_missing_line_is_error_unless_country_is_partial(self):
+        for missing in self.WAYS:
+            ways = {k: v for k, v in self.WAYS.items() if k != missing}
+            with self.assertRaises(SystemExit):
+                importer.assemble_rings(ways, self.NODES)
+            boundary = importer.Boundary(importer.assemble_rings(ways, self.NODES, partial=True))
+            self.assertEqual(boundary.ring_count, 1)
+            self.assertTrue(boundary.contains(50.5, 19.5))
+            self.assertFalse(boundary.contains(50.5, 20.5))
+
+    def test_long_gap_is_never_closed(self):
+        far = {**self.NODES, 3: (55.0, 20.0), 4: (55.0, 19.0)}
+        with self.assertRaises(SystemExit):
+            importer.assemble_rings({10: [1, 2], 12: [3, 4], 13: [4, 1]}, far, partial=True)
+
+
 class PassProgressTests(unittest.TestCase):
     def test_reports_found_objects_periodically(self):
         pbf = Path(tempfile.mkdtemp()) / "x.osm.pbf"
