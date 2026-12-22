@@ -84,6 +84,8 @@ class Region:
     quality: str
     max_extract_bytes: int
     sources: list[Source]
+    boundary_iso: str = ""  # kod ISO3166-1 relacji granicy, gdy inny niż kod regionu (np. Wyspy Kanaryjskie)
+    partial_boundary: bool = False  # kraj ma terytoria poza ekstraktem — ich brak w granicy nie jest błędem
 
 
 def load_config(path: Path, region_key: str | None = None) -> tuple[Region, NetworkConfig, dict]:
@@ -99,6 +101,8 @@ def load_config(path: Path, region_key: str | None = None) -> tuple[Region, Netw
         quality=data["quality"],
         max_extract_bytes=int(data["max_extract_bytes"]),
         sources=[Source(s["name"], s["url"], list(s["checksum_urls"])) for s in data["sources"]],
+        boundary_iso=data.get("boundary_iso", data["country_code"]),
+        partial_boundary=data.get("partial_boundary", False),
     )
     network = NetworkConfig(**raw.get("network", {}))
     return region, network, raw.get("processing", {})

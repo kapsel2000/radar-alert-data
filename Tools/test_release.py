@@ -18,6 +18,7 @@ from unittest import mock
 import build_radar_db
 import merge_regions
 import osm_sections
+import region_artifacts
 import release as r
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "signing"
@@ -175,7 +176,7 @@ class ReleaseComparison(TempDirTestCase):
     def test_stale_or_older_osm_data_is_rejected(self):
         now = datetime.now(timezone.utc)
         stale = r.read_database(make_db(self.dir / "s.sqlite", source_timestamp=iso(now - timedelta(days=30))))
-        self.assertTrue(any("dane OSM mają" in e for e in r.check_against_previous(stale, None, self.quality(), False)))
+        self.assertTrue(any("dane OSM mają" in e for e in r.check_against_previous(stale, None, self.quality(max_region_age_days=10), False)))
         previous = r.read_database(make_db(self.dir / "p.sqlite", imported_at=iso(now - timedelta(hours=1)),
                                            source_timestamp=iso(now - timedelta(days=1))))
         older = r.read_database(make_db(self.dir / "o.sqlite", source_timestamp=iso(now - timedelta(days=2))))
@@ -247,18 +248,68 @@ class RegionTests(TempDirTestCase):
         with self.assertRaises(SystemExit):
             merge_regions.merge([("DE", self.dir / "nie-ma.sqlite")], self.dir / "x.sqlite")
 
-    def test_wrong_country_or_duplicate_object_is_rejected(self):
+    def test_wrong_country_is_rejected_and_duplicate_object_is_kept_once(self):
         pl = self.region_db("pl", "PL", [device(1)])
         same = self.region_db("de", "DE", [device(1)])
         with self.assertRaises(SystemExit):
             merge_regions.merge([("DE", pl)], self.dir / "x.sqlite")
-        with self.assertRaises(SystemExit):
-            merge_regions.merge([("PL", pl), ("DE", same)], self.dir / "x.sqlite")
+        # Ten sam obiekt w dwóch krajach (bazy z różnych dni): zostaje jeden, a liczby się zgadzają.
+        merge_regions.merge([("PL", pl), ("DE", same)], self.dir / "x.sqlite")
+        db = r.read_database(self.dir / "x.sqlite")
+        self.assertEqual((r.counts(db), r.region_counts(db)), ((1, 0), {"PL": (1, 0), "DE": (0, 0)}))
+
+    def test_countries_from_different_days_have_their_own_age_limit(self):
+        quality = quality_for("PL", "DE", max_region_age_days=45.5)
+        self.assertEqual(r.check_against_previous(self.merged("a", 10, 30, days=20), None, quality, False), [])
+        errors = r.check_against_previous(self.merged("b", 10, 30, days=45), None, quality, False)
+        self.assertTrue(any(e.startswith("DE: dane OSM mają") for e in errors), errors)
+        self.assertFalse(any(e.startswith("PL: dane OSM mają") for e in errors), errors)
+
+    def test_region_gate_keeps_previous_database_after_bad_import(self):
+        quality = self.dir / "q.json"
+        quality.write_text(json.dumps(quality_for("PL", "DE")))
+        old = self.region_db("old", "PL", [device(i) for i in range(1, 41)], days=7)
+        good = self.region_db("good", "PL", [device(i) for i in range(1, 40)])
+        bad = self.region_db("bad", "PL", [device(i) for i in range(1, 21)])
+        abroad = self.region_db("abroad", "DE", [device(1, lat=40.0, lon=9.0)])
+        def gate(db, *extra):
+            return r.main(["validate-region", "--db", str(db), "--quality", str(quality), "--previous", str(old), *extra])
+        self.assertEqual(gate(good), 0)
+        self.assertEqual(gate(bad), 1)
+        self.assertEqual(gate(bad, "--allow-drop"), 0)
+        self.assertEqual(gate(abroad), 1)
 
     def test_repository_configuration_is_consistent(self):
         raw = json.loads(merge_regions.osm_download.DEFAULT_CONFIG.read_text())
         codes = {raw["regions"][key]["country_code"] for key in raw["publish"]}
         self.assertEqual(codes, REPOSITORY_QUALITY["regions"].keys())
+
+
+class RegionPlanTests(unittest.TestCase):
+    CONFIG = {"publish": ["a", "b", "c"], "regions": {"a": {"weekday": 1}, "b": {"weekday": 2}, "c": {"weekday": 3}}}
+    TUESDAY = datetime(2026, 12, 22, 5, tzinfo=timezone.utc)
+
+    def test_day_plan_includes_missing_and_overdue_countries(self):
+        fresh = {"a": "2026-12-21T05:00:00Z", "b": "2026-12-15T05:00:00Z", "c": "2026-12-16T05:00:00Z"}
+        plan = region_artifacts.plan
+        self.assertEqual(plan(self.CONFIG, "", fresh, self.TUESDAY), ["b"])
+        self.assertEqual(plan(self.CONFIG, "", {**fresh, "a": None, "c": "2026-12-09T05:00:00Z"}, self.TUESDAY),
+                         ["a", "b", "c"])
+        self.assertEqual(plan(self.CONFIG, "wszystkie", fresh, self.TUESDAY), ["a", "b", "c"])
+        self.assertEqual(plan(self.CONFIG, "c, a", fresh, self.TUESDAY), ["c", "a"])
+        with self.assertRaises(SystemExit):
+            plan(self.CONFIG, "x", fresh, self.TUESDAY)
+
+    def test_artifacts_from_forks_and_other_branches_are_ignored(self):
+        def artifact(number, branch, day, head=1, expired=False):
+            return {"id": number, "expired": expired, "created_at": f"2026-12-{day:02}T00:00:00Z",
+                    "workflow_run": {"head_branch": branch, "repository_id": 1, "head_repository_id": head}}
+        artifacts = [artifact(1, "main", 10), artifact(2, "main", 12), artifact(3, "main", 20, head=9),
+                     artifact(4, "main", 21, expired=True), artifact(5, "ue", 11)]
+        self.assertEqual(region_artifacts.pick(artifacts, "main")["id"], 2)
+        self.assertEqual(region_artifacts.pick(artifacts, "ue")["id"], 5)
+        self.assertEqual(region_artifacts.pick(artifacts, "inna")["id"], 2)
+        self.assertIsNone(region_artifacts.pick(artifacts[2:4], "main"))
 
 
 class SigningAndRelease(TempDirTestCase):

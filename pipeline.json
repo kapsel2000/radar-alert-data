@@ -1,40 +1,640 @@
 {
   "region": "poland",
-  "publish": ["poland", "germany"],
+  "publish": [
+    "poland",
+    "lithuania",
+    "latvia",
+    "estonia",
+    "germany",
+    "france",
+    "italy",
+    "greece",
+    "cyprus",
+    "malta",
+    "romania",
+    "bulgaria",
+    "ireland-and-northern-ireland",
+    "spain",
+    "canary-islands",
+    "portugal",
+    "azores",
+    "austria",
+    "czech-republic",
+    "slovakia",
+    "hungary",
+    "slovenia",
+    "croatia",
+    "netherlands",
+    "belgium",
+    "luxembourg",
+    "denmark",
+    "sweden",
+    "finland"
+  ],
   "regions": {
     "poland": {
       "name": "Polska",
       "country_code": "PL",
+      "weekday": 1,
       "quality": "quality.json",
       "max_extract_bytes": 4294967296,
       "sources": [
         {
           "name": "Geofabrik",
           "url": "https://download.geofabrik.de/europe/poland/poland-latest.osm.pbf",
-          "checksum_urls": ["{final_url}.md5", "{url}.md5"]
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
         },
         {
           "name": "OpenStreetMap France",
           "url": "https://download.openstreetmap.fr/extracts/europe/poland.osm.pbf",
-          "checksum_urls": ["{url}.md5"]
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "lithuania": {
+      "name": "Litwa",
+      "country_code": "LT",
+      "weekday": 1,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/lithuania/lithuania-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "latvia": {
+      "name": "Łotwa",
+      "country_code": "LV",
+      "weekday": 1,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/latvia/latvia-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "estonia": {
+      "name": "Estonia",
+      "country_code": "EE",
+      "weekday": 1,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/estonia/estonia-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
         }
       ]
     },
     "germany": {
       "name": "Niemcy",
       "country_code": "DE",
+      "weekday": 2,
       "quality": "quality.json",
       "max_extract_bytes": 8589934592,
       "sources": [
         {
           "name": "Geofabrik",
           "url": "https://download.geofabrik.de/europe/germany/germany-latest.osm.pbf",
-          "checksum_urls": ["{final_url}.md5", "{url}.md5"]
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
         },
         {
           "name": "OpenStreetMap France",
           "url": "https://download.openstreetmap.fr/extracts/europe/germany.osm.pbf",
-          "checksum_urls": ["{url}.md5"]
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "france": {
+      "name": "Francja",
+      "country_code": "FR",
+      "weekday": 3,
+      "quality": "quality.json",
+      "max_extract_bytes": 8589934592,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/france/france-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/france.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ],
+      "partial_boundary": true
+    },
+    "italy": {
+      "name": "Włochy",
+      "country_code": "IT",
+      "weekday": 4,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/italy/italy-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/italy.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "greece": {
+      "name": "Grecja",
+      "country_code": "GR",
+      "weekday": 4,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/greece/greece-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "cyprus": {
+      "name": "Cypr",
+      "country_code": "CY",
+      "weekday": 4,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/cyprus/cyprus-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "malta": {
+      "name": "Malta",
+      "country_code": "MT",
+      "weekday": 4,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/malta/malta-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "romania": {
+      "name": "Rumunia",
+      "country_code": "RO",
+      "weekday": 4,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/romania/romania-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "bulgaria": {
+      "name": "Bułgaria",
+      "country_code": "BG",
+      "weekday": 4,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/bulgaria/bulgaria-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "ireland-and-northern-ireland": {
+      "name": "Irlandia",
+      "country_code": "IE",
+      "weekday": 4,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/ireland-and-northern-ireland/ireland-and-northern-ireland-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "spain": {
+      "name": "Hiszpania",
+      "country_code": "ES",
+      "weekday": 5,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/spain/spain-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/spain.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ],
+      "partial_boundary": true
+    },
+    "canary-islands": {
+      "name": "Wyspy Kanaryjskie",
+      "country_code": "ES-CN",
+      "weekday": 5,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/africa/canary-islands/canary-islands-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ],
+      "boundary_iso": "ES",
+      "partial_boundary": true
+    },
+    "portugal": {
+      "name": "Portugalia",
+      "country_code": "PT",
+      "weekday": 5,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/portugal/portugal-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/portugal.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ],
+      "partial_boundary": true
+    },
+    "azores": {
+      "name": "Azory",
+      "country_code": "PT-20",
+      "weekday": 5,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/azores/azores-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ],
+      "boundary_iso": "PT",
+      "partial_boundary": true
+    },
+    "austria": {
+      "name": "Austria",
+      "country_code": "AT",
+      "weekday": 6,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/austria/austria-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/austria.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "czech-republic": {
+      "name": "Czechy",
+      "country_code": "CZ",
+      "weekday": 6,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/czech-republic/czech-republic-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/czech_republic.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "slovakia": {
+      "name": "Słowacja",
+      "country_code": "SK",
+      "weekday": 6,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/slovakia/slovakia-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/slovakia.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "hungary": {
+      "name": "Węgry",
+      "country_code": "HU",
+      "weekday": 6,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/hungary/hungary-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "slovenia": {
+      "name": "Słowenia",
+      "country_code": "SI",
+      "weekday": 6,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/slovenia/slovenia-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "croatia": {
+      "name": "Chorwacja",
+      "country_code": "HR",
+      "weekday": 6,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/croatia/croatia-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "netherlands": {
+      "name": "Holandia",
+      "country_code": "NL",
+      "weekday": 7,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/netherlands/netherlands-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/netherlands.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ],
+      "partial_boundary": true
+    },
+    "belgium": {
+      "name": "Belgia",
+      "country_code": "BE",
+      "weekday": 7,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/belgium/belgium-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/belgium.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "luxembourg": {
+      "name": "Luksemburg",
+      "country_code": "LU",
+      "weekday": 7,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/luxembourg/luxembourg-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/luxembourg.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "denmark": {
+      "name": "Dania",
+      "country_code": "DK",
+      "weekday": 7,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/denmark/denmark-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/denmark.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "sweden": {
+      "name": "Szwecja",
+      "country_code": "SE",
+      "weekday": 7,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/sweden/sweden-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/sweden.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
+        }
+      ]
+    },
+    "finland": {
+      "name": "Finlandia",
+      "country_code": "FI",
+      "weekday": 7,
+      "quality": "quality.json",
+      "max_extract_bytes": 4294967296,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/finland/finland-latest.osm.pbf",
+          "checksum_urls": [
+            "{final_url}.md5",
+            "{url}.md5"
+          ]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/finland.osm.pbf",
+          "checksum_urls": [
+            "{url}.md5"
+          ]
         }
       ]
     }
@@ -46,7 +646,10 @@
     "stall_timeout_s": 120,
     "download_budget_s": 1200,
     "attempts": 3,
-    "retry_delays_s": [20, 60],
+    "retry_delays_s": [
+      20,
+      60
+    ],
     "progress_interval_s": 15,
     "probe_bytes": 16777216,
     "probe_timeout_s": 30,

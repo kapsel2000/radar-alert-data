@@ -402,8 +402,11 @@ def osmium_way(obj) -> osm_sections.OsmWay:
     return osm_sections.OsmWay(obj.id, [node.ref for node in obj.nodes], {tag.k: tag.v for tag in obj.tags})
 
 
-def read_country_boundary(pbf: Path, country_code: str) -> "Boundary":
-    """Odczytuje granicę kraju z ekstraktu: relacja administracyjna z ISO3166-1 = kod kraju."""
+def read_country_boundary(pbf: Path, country_code: str, partial: bool = False) -> "Boundary":
+    """Odczytuje granicę kraju z ekstraktu: relacja administracyjna z ISO3166-1 = kod kraju.
+
+    ``partial``: część kraju leży poza ekstraktem (np. terytoria zamorskie). Pierścienie, których linii
+    w ogóle nie ma, są pomijane; pierścień przerwany w środku nadal jest błędem."""
     import osmium
 
     way_ids: list[int] = []
@@ -414,7 +417,7 @@ def read_country_boundary(pbf: Path, country_code: str) -> "Boundary":
             progress.found += 1
             tags = {tag.k: tag.v for tag in obj.tags}
             if tags.get("boundary") == "administrative" and tags.get("admin_level") == "2":
-                way_ids = [m.ref for m in obj.members if m.type == "w" and m.role in ("outer", "")]
+                way_ids = [m.ref for m in obj.members if m.type == "w" and m.role in ("outer", "inner", "")]
                 break
     if not way_ids:
         sys.exit(f"Błąd: w ekstrakcie nie ma relacji granicy kraju {country_code}.")
@@ -435,7 +438,9 @@ def read_country_boundary(pbf: Path, country_code: str) -> "Boundary":
             if obj.location.valid():
                 coordinates[obj.id] = (obj.location.lat, obj.location.lon)
                 progress.found += 1
-    if missing_ways or len(coordinates) != len(node_ids):
+    if missing_ways:
+        print(f"  linie granicy poza ekstraktem: {missing_ways} z {len(way_ids)}", flush=True)
+    if not ways or (missing_ways and not partial) or len(coordinates) != len(node_ids):
         sys.exit("Błąd: granica kraju w ekstrakcie jest niekompletna — nie da się odfiltrować kraju.")
 
     # Składanie linii w zamknięte pierścienie (linie łączą się końcami, w dowolnym zwrocie).
@@ -857,7 +862,7 @@ def load_stage(path: Path, previous: str) -> dict:
         return pickle.load(source)
 
 
-def stage_devices(work: Path, country_code: str, pbf: Path, source_url: str, source_name: str) -> None:
+def stage_devices(work: Path, region: osm_download.Region, pbf: Path, source_url: str, source_name: str) -> None:
     replication_timestamp = read_header_timestamp(pbf)
     print(f"Ekstrakt: {pbf.name} ({pbf.stat().st_size / 1e6:,.0f} MB), źródło: {source_name}, "
           f"stan danych OSM: {replication_timestamp or 'nieznany'}", flush=True)
@@ -865,7 +870,8 @@ def stage_devices(work: Path, country_code: str, pbf: Path, source_url: str, sou
     cameras, relations = read_cameras_and_relations(pbf)
     print(f"Znalezione w OSM: {len(cameras)} punktów highway=speed_camera, {len(relations)} relacji enforcement",
           flush=True)
-    boundary = read_country_boundary(pbf, country_code)
+    country_code = region.country_code
+    boundary = read_country_boundary(pbf, region.boundary_iso, region.partial_boundary)
     print(f"Granica kraju: {boundary.ring_count} obrysów, {boundary.vertex_count} wierzchołków", flush=True)
     members = read_nodes(pbf, relation_node_ids(relations) - cameras.keys(), "punkty należące do relacji")
     devices = build_devices(cameras, relations, members, boundary, stats)
@@ -1037,7 +1043,7 @@ def main() -> None:
                     budget.arm()
                     try:
                         if stage == "devices":
-                            stage_devices(work, region.country_code, *source)
+                            stage_devices(work, region, *source)
                         elif stage == "sections":
                             stage_sections(work)
                         else:

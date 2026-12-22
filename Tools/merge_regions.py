@@ -23,8 +23,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_radar_db  # noqa: E402
 import osm_download  # noqa: E402
 
-COUNT_KEYS = ("device_count", "section_count", "section_incomplete_count")
-
 
 def unique_join(values: list[str]) -> str:
     return ", ".join(dict.fromkeys(value for value in values if value))
@@ -50,20 +48,26 @@ def read_region(path: Path, country_code: str) -> tuple[dict[str, str], list[tup
 
 def merge(inputs: list[tuple[str, Path]], output: Path, imported_at: str | None = None) -> dict[str, str]:
     """``inputs``: pary (kod kraju, baza kraju). Zwraca metadane połączonej bazy."""
-    metas, devices, sections, region_counts = [], [], [], {}
+    metas, devices, sections, region_counts, seen = [], [], [], {}, set()
     for country_code, path in inputs:
         meta, region_devices, region_sections = read_region(path, country_code)
         metas.append(meta)
+        # Bazy krajów są z różnych dni, więc obiekt przy zmienionej granicy może być w dwóch — zostaje pierwszy.
+        region_devices = [row for row in region_devices if row[0] not in seen]
+        region_sections = [row for row in region_sections if row[0] not in seen]
+        seen.update(row[0] for row in region_devices + region_sections)
         devices += region_devices
         sections += region_sections
         region_counts[country_code] = {
-            "devices": int(meta["device_count"]), "sections": int(meta["section_count"]),
+            "devices": len(region_devices), "sections": sum(1 for row in region_sections if row[2] == "verified"),
             "source_timestamp": meta["source_timestamp"], "source_url": meta["source_url"],
         }
     timestamps = [meta["source_timestamp"] for meta in metas]
     merged = {
         **metas[0],
-        **{key: str(sum(int(meta[key]) for meta in metas)) for key in COUNT_KEYS},
+        "device_count": str(len(devices)),
+        "section_count": str(sum(1 for row in sections if row[2] == "verified")),
+        "section_incomplete_count": str(sum(1 for row in sections if row[2] != "verified")),
         "region": ",".join(region_counts),
         "region_counts": json.dumps(region_counts, sort_keys=True),
         "source_provider": unique_join([meta["source_provider"] for meta in metas]),
@@ -80,11 +84,8 @@ def merge(inputs: list[tuple[str, Path]], output: Path, imported_at: str | None 
     connection = sqlite3.connect(temporary)
     try:
         connection.executescript(build_radar_db.SCHEMA.format(schema_version=build_radar_db.SCHEMA_VERSION))
-        try:
-            connection.executemany(f"INSERT INTO device VALUES ({','.join('?' * 12)})", devices)
-            connection.executemany(f"INSERT INTO section VALUES ({','.join('?' * 22)})", sections)
-        except sqlite3.IntegrityError as error:
-            raise SystemExit(f"Błąd: ten sam obiekt OSM w dwóch krajach: {error}") from error
+        connection.executemany(f"INSERT INTO device VALUES ({','.join('?' * 12)})", devices)
+        connection.executemany(f"INSERT INTO section VALUES ({','.join('?' * 22)})", sections)
         connection.executemany("INSERT INTO meta VALUES (?, ?)", sorted(merged.items()))
         connection.commit()
         connection.execute("VACUUM")

@@ -4,6 +4,7 @@ niedostępny serwer, wznawianie, wybór źródła. Lokalny serwer HTTP symuluje 
 from __future__ import annotations
 
 import hashlib
+import json
 import http.server
 import socket
 import tempfile
@@ -301,6 +302,15 @@ class DownloadTests(unittest.TestCase):
                           network.download_budget_s, network.attempts), (30, 60, 120, 1200, 3))
         self.assertEqual(processing["budget_s"], 1200)
         self.assertTrue(all(s.url.startswith("https://") for s in region_cfg.sources))
+
+    def test_every_published_region_is_complete(self):
+        raw = json.loads(dl.DEFAULT_CONFIG.read_text())
+        self.assertEqual(set(raw["publish"]), raw["regions"].keys())
+        regions = [dl.load_config(dl.DEFAULT_CONFIG, key)[0] for key in raw["publish"]]
+        eu = "AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE".split()
+        self.assertEqual({r.country_code for r in regions if "-" not in r.country_code}, set(eu))
+        self.assertTrue(all(s.url.startswith("https://") for r in regions for s in r.sources))
+        self.assertEqual({raw["regions"][key]["weekday"] for key in raw["publish"]}, set(range(1, 8)))
 
 
 if __name__ == "__main__":

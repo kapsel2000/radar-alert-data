@@ -240,6 +240,14 @@ def counts(db: dict) -> tuple[int, int]:
     return devices, sections
 
 
+def region_timestamps(db: dict) -> dict[str, str]:
+    """Data danych OSM każdego kraju (kraje są importowane w różne dni)."""
+    raw = db["meta"].get("region_counts")
+    if not raw:
+        return {db["meta"].get("region") or "PL": db["meta"].get("source_timestamp") or ""}
+    return {country: values["source_timestamp"] for country, values in json.loads(raw).items()}
+
+
 def region_counts(db: dict) -> dict[str, tuple[int, int]]:
     """Liczba fotoradarów i odcinków w każdym kraju. Wydania sprzed dodania Niemiec mają tylko Polskę."""
     raw = db["meta"].get("region_counts")
@@ -265,22 +273,24 @@ def check_against_previous(current: dict, previous: dict | None, quality: dict, 
         if sections < limits["min_sections"]:
             errors.append(f"{country}: za mało odcinków: {sections} < {limits['min_sections']}")
 
-    source = current["meta"].get("source_timestamp")
-    if not source:
-        errors.append("brak daty danych OSM (source_timestamp)")
-    else:
+    timestamps = region_timestamps(current)
+    for country, source in timestamps.items():
+        if not source:
+            errors.append(f"{country}: brak daty danych OSM (source_timestamp)")
+            continue
         age_days = (utc_now() - parse_time(source)).total_seconds() / 86400
-        if age_days > quality["max_osm_age_days"]:
-            errors.append(f"dane OSM mają {age_days:.1f} dnia (limit {quality['max_osm_age_days']})")
+        if age_days > quality["max_region_age_days"]:
+            errors.append(f"{country}: dane OSM mają {age_days:.1f} dnia (limit {quality['max_region_age_days']})")
 
     if previous is None:
         return errors
     previous_regions = region_counts(previous)
     for country in sorted(previous_regions.keys() - regions.keys()):
         errors.append(f"{country}: kraj z ostatniego wydania zniknął z bazy")
-    previous_source = previous["meta"].get("source_timestamp")
-    if source and previous_source and parse_time(source) < parse_time(previous_source):
-        errors.append(f"dane OSM ({source}) są starsze niż w ostatnim wydaniu ({previous_source})")
+    for country, previous_source in region_timestamps(previous).items():
+        source = timestamps.get(country)
+        if source and previous_source and parse_time(source) < parse_time(previous_source):
+            errors.append(f"{country}: dane OSM ({source}) są starsze niż w ostatnim wydaniu ({previous_source})")
     if data_version(current["meta"]["imported_at"]) <= data_version(previous["meta"]["imported_at"]):
         errors.append("wersja danych nie jest nowsza od ostatniego wydania")
 
@@ -452,6 +462,32 @@ def command_validate(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_validate_region(args: argparse.Namespace) -> int:
+    """Kontrola bazy jednego kraju zaraz po imporcie. Tylko taka baza zostaje artefaktem dla wydań."""
+    quality = json.loads(Path(args.quality).read_text())
+    try:
+        current = read_database(Path(args.db))
+        code = current["meta"].get("region")
+        if code not in quality["regions"]:
+            raise QualityError(f"brak progów jakości dla {code}")
+        # Świeży import: ostrzejszy limit wieku danych i prostokąt wyłącznie tego kraju.
+        quality = {**quality, "regions": {code: quality["regions"][code]},
+                   "max_region_age_days": quality["max_osm_age_days"]}
+        previous = read_database(Path(args.previous)) if Path(args.previous).is_file() else None
+        errors = check_content(current, quality) + check_against_previous(current, previous, quality, args.allow_drop)
+    except QualityError as error:
+        errors = [str(error)]
+    if errors:
+        print("KONTROLA KRAJU NIEUDANA — zostaje jego poprzednia baza:")
+        for error in errors[:50]:
+            print(f"  - {error}")
+        return 1
+    devices, sections = counts(current)
+    print(f"Kontrola {code} OK: {devices} fotoradarów, {sections} odcinków"
+          + ("" if previous else " (pierwszy import, bez porównania)"))
+    return 0
+
+
 def write_output(args: argparse.Namespace, **values: str) -> None:
     target = os.environ.get("GITHUB_OUTPUT")
     if target:
@@ -600,6 +636,13 @@ def main(argv: list[str] | None = None) -> int:
     validate.add_argument("--allow-drop", action="store_true", help="świadomie zaakceptuj duży spadek liczby rekordów")
     validate.add_argument("--summary", required=True)
     validate.set_defaults(handler=command_validate)
+
+    region = sub.add_parser("validate-region", help="kontrola bazy jednego kraju po imporcie")
+    region.add_argument("--db", required=True)
+    region.add_argument("--quality", required=True)
+    region.add_argument("--previous", required=True, help="poprzednia baza kraju (może nie istnieć)")
+    region.add_argument("--allow-drop", action="store_true")
+    region.set_defaults(handler=command_validate_region)
 
     manifest = sub.add_parser("manifest", help="tworzy manifest.json")
     manifest.add_argument("--db", required=True)

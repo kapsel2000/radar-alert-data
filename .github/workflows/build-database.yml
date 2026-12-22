@@ -1,4 +1,4 @@
-# Cotygodniowe generowanie i publikacja bazy fotoradarów oraz odcinkowych pomiarów prędkości.
+# Codzienne generowanie i publikacja bazy fotoradarów oraz odcinkowych pomiarów prędkości.
 #
 # Zadanie „import” działa osobno dla każdego kraju, „build” łączy kraje i kontroluje jakość; oba nie mają dostępu
 # do żadnego sekretu i mają tylko prawo odczytu repozytorium.
@@ -10,11 +10,15 @@ name: Generowanie bazy
 
 on:
   schedule:
-    # Poniedziałek 04:17 UTC — po nocnej aktualizacji ekstraktów; minuta inna niż :00,
+    # Codziennie 04:17 UTC, każdy kraj raz w tygodniu w swoim dniu („weekday” w pipeline.json) — po nocnej aktualizacji ekstraktów; minuta inna niż :00,
     # bo pełne godziny są najbardziej obciążone. GitHub nie gwarantuje punktualności harmonogramu.
-    - cron: "17 4 * * 1"
+    - cron: "17 4 * * *"
   workflow_dispatch:
     inputs:
+      regions:
+        description: "Kraje do importu: puste = plan dnia, „wszystkie” albo klucze z pipeline.json po przecinku"
+        type: string
+        default: ""
       allow_drop:
         description: "Świadomie zaakceptuj duży spadek liczby fotoradarów lub odcinków"
         type: boolean
@@ -37,18 +41,43 @@ env:
   MIN_APP_VERSION: "1.0"
 
 jobs:
+  plan:
+    name: Plan dnia
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      regions: ${{ steps.plan.outputs.regions }}
+    steps:
+      - name: Pobranie repozytorium
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Kraje na dziś i zaległe
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGIONS: ${{ inputs.regions }}
+        run: python3 Tools/region_artifacts.py plan --regions "$REGIONS" | tee -a "$GITHUB_OUTPUT"
+
   import:
     name: Import (${{ matrix.region }})
+    needs: plan
     strategy:
+      # Nieudany kraj nie przerywa pozostałych; w wydaniu zostaje jego poprzednia baza.
+      fail-fast: false
       # Kraje po kolei: bezpłatne serwery z ekstraktami nie dostają od nas dwóch dużych pobrań naraz.
       max-parallel: 1
       matrix:
-        # Ta sama lista co „publish” w pipeline.json (merge_regions.py przerywa, gdy któregoś kraju brakuje).
-        region: [poland, germany]
+        region: ${{ fromJSON(needs.plan.outputs.regions) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
+      actions: read
     env:
       REGION: ${{ matrix.region }}
     steps:
@@ -115,14 +144,26 @@ jobs:
             --output "$WORK/out/radars.sqlite" --report-dir "$WORK/out"
           rm -rf "$WORK/osm" "$WORK/stage"
 
-      - name: Zapis bazy kraju do kolejnego zadania
+      - name: Kontrola jakości kraju
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_DROP: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_drop }}
+        run: |
+          python -u Tools/region_artifacts.py fetch --only "$REGION" --optional --out "$WORK/previous"
+          args=()
+          if [ "$ALLOW_DROP" = "true" ]; then args+=(--allow-drop); fi
+          python -u Tools/release.py validate-region --db "$WORK/out/radars.sqlite" --quality quality.json \
+            --previous "$WORK/previous/$REGION/radars.sqlite" "${args[@]}"
+
+      - name: Zapis bazy kraju (używana w wydaniach do następnego importu)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: region-${{ matrix.region }}
           path: |
             ${{ env.WORK }}/out/radars.sqlite
             ${{ env.WORK }}/out/import_report.json
-          retention-days: 7
+          retention-days: 90
           if-no-files-found: error
 
       - name: Sprzątanie plików tymczasowych
@@ -132,10 +173,13 @@ jobs:
   build:
     name: Łączenie krajów i kontrola jakości
     needs: import
+    # Także po nieudanym imporcie któregoś kraju.
+    if: ${{ !cancelled() && needs.import.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
     outputs:
       valid: ${{ steps.validate.outputs.valid }}
       changed: ${{ steps.validate.outputs.changed }}
@@ -162,15 +206,14 @@ jobs:
           mkdir -p "$work/regions" "$work/out"
           echo "WORK=$work" >> "$GITHUB_ENV"
 
-      - name: Bazy krajów
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: region-*
-          path: regions
+      - name: Najnowsze poprawne bazy wszystkich krajów
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -u Tools/region_artifacts.py fetch --out "$WORK/regions"
 
       - name: Połączenie krajów w jedną bazę
         run: |
-          for directory in regions/region-*; do mv "$directory" "$WORK/regions/${directory#regions/region-}"; done
           python -u Tools/merge_regions.py --config pipeline.json --input "$WORK/regions" \
             --output "$WORK/out/radars.sqlite"
 
@@ -217,7 +260,8 @@ jobs:
     name: Podpisanie i publikacja
     needs: build
     if: >-
-      github.ref == 'refs/heads/main' && needs.build.outputs.valid == 'true' &&
+      !cancelled() && github.ref == 'refs/heads/main' && needs.build.result == 'success' &&
+      needs.build.outputs.valid == 'true' &&
       (needs.build.outputs.changed == 'true' || (github.event_name == 'workflow_dispatch' && inputs.force_publish))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -314,7 +358,7 @@ jobs:
           if [ "$IMPORT" = "cancelled" ] || [ "$BUILD" = "cancelled" ] || [ "$PUBLISH" = "cancelled" ]; then
             echo "Uruchomienie anulowane ręcznie — bez powiadomienia."; exit 0
           fi
-          if [ "$BUILD" = "success" ] && [ "$VALID" = "true" ] && { [ "$PUBLISH" = "success" ] || [ "$PUBLISH" = "skipped" ]; }; then
+          if [ "$IMPORT" = "success" ] && [ "$BUILD" = "success" ] && [ "$VALID" = "true" ] && { [ "$PUBLISH" = "success" ] || [ "$PUBLISH" = "skipped" ]; }; then
             if [ -n "$open" ]; then
               gh issue close "$open" --repo "$GITHUB_REPOSITORY" --comment "Generowanie znów działa: $RUN_URL"
             fi
@@ -323,7 +367,8 @@ jobs:
           body="Uruchomienie ($EVENT) zakończyło się błędem: import krajów — $IMPORT, kontrola jakości — $BUILD, publikacja — $PUBLISH.
           Szczegóły i komunikat błędu: $RUN_URL
 
-          Ostatnie poprawne wydanie pozostaje bez zmian; aplikacja dalej z niego korzysta.
+          Nieudany kraj zachowuje w wydaniu poprzednią bazę, a jego import jest ponawiany, gdy baza ma ponad 8 dni.
+          Gdy nie powiodła się kontrola jakości lub publikacja, zostaje ostatnie poprawne wydanie.
           Ponowne uruchomienie: Actions → Generowanie bazy → Run workflow."
           if [ -n "$open" ]; then
             gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$body"
