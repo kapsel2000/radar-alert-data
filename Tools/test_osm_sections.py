@@ -155,7 +155,7 @@ class ValidationTests(unittest.TestCase):
     def test_outside_country_is_rejected(self):
         result = self.build(relation(section_members([10])), in_country=lambda lat, lon: False)
         self.assertEqual(result.status, o.REJECTED)
-        self.assertIn("poza_polska", result.reasons)
+        self.assertIn("poza_krajem", result.reasons)
 
 
 class PairingAndEncodingTests(unittest.TestCase):

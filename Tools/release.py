@@ -132,12 +132,12 @@ def read_database(path: Path) -> dict:
 def check_content(db: dict, quality: dict) -> list[str]:
     """Sprawdza każdy rekord. Zwraca listę błędów (pusta = w porządku)."""
     errors: list[str] = []
-    box = quality["bounding_box"]
+    boxes = [region["bounding_box"] for region in quality["regions"].values()]
 
     def inside(lat, lon) -> bool:
         return (
             isinstance(lat, float) and isinstance(lon, float)
-            and box["min_lat"] <= lat <= box["max_lat"] and box["min_lon"] <= lon <= box["max_lon"]
+            and any(box["min_lat"] <= lat <= box["max_lat"] and box["min_lon"] <= lon <= box["max_lon"] for box in boxes)
         )
 
     speed_cameras = [d for d in db["devices"] if d["type"] == "speed_camera"]
@@ -146,7 +146,7 @@ def check_content(db: dict, quality: dict) -> list[str]:
         if not ident or not str(ident).startswith("osm-"):
             errors.append(f"urządzenie z nieprawidłowym identyfikatorem: {ident!r}")
         if not inside(device["lat"], device["lon"]):
-            errors.append(f"{ident}: współrzędne poza Polską lub nieprawidłowe ({device['lat']}, {device['lon']})")
+            errors.append(f"{ident}: współrzędne poza obsługiwanymi krajami lub nieprawidłowe ({device['lat']}, {device['lon']})")
         if device["direction_kind"] not in DIRECTION_KINDS:
             errors.append(f"{ident}: nieznany rodzaj kierunku {device['direction_kind']!r}")
         elif (device["direction_kind"] == "unknown") != (device["direction_deg"] is None):
@@ -166,7 +166,7 @@ def check_content(db: dict, quality: dict) -> list[str]:
             continue
         points = osm_sections.decode_geometry(blob)
         if not all(inside(float(lat), float(lon)) for lat, lon in points):
-            errors.append(f"{ident}: punkt geometrii poza Polską")
+            errors.append(f"{ident}: punkt geometrii poza obsługiwanymi krajami")
             continue
         length = osm_sections.path_length(points)
         declared = section["length_m"] or 0
@@ -240,14 +240,30 @@ def counts(db: dict) -> tuple[int, int]:
     return devices, sections
 
 
+def region_counts(db: dict) -> dict[str, tuple[int, int]]:
+    """Liczba fotoradarów i odcinków w każdym kraju. Wydania sprzed dodania Niemiec mają tylko Polskę."""
+    raw = db["meta"].get("region_counts")
+    if not raw:
+        return {db["meta"].get("region") or "PL": counts(db)}
+    return {country: (values["devices"], values["sections"]) for country, values in json.loads(raw).items()}
+
+
 def check_against_previous(current: dict, previous: dict | None, quality: dict, allow_drop: bool) -> list[str]:
     """Progi względem ostatniego poprawnego wydania i wartości minimalne."""
     errors: list[str] = []
-    devices, sections = counts(current)
-    if devices < quality["min_devices"]:
-        errors.append(f"za mało fotoradarów: {devices} < {quality['min_devices']}")
-    if sections < quality["min_sections"]:
-        errors.append(f"za mało odcinków: {sections} < {quality['min_sections']}")
+    # Progi liczone osobno dla każdego kraju: w sumie ubytek w mniejszym kraju byłby niewidoczny.
+    regions = region_counts(current)
+    if regions.keys() != quality["regions"].keys():
+        errors.append(f"kraje w bazie ({', '.join(sorted(regions))}) ≠ oczekiwane ({', '.join(sorted(quality['regions']))})")
+    totals = tuple(sum(values[i] for values in regions.values()) for i in (0, 1))
+    if totals != counts(current):
+        errors.append(f"suma rekordów krajów {totals} ≠ liczba rekordów w bazie {counts(current)}")
+    for country, limits in quality["regions"].items():
+        devices, sections = regions.get(country, (0, 0))
+        if devices < limits["min_devices"]:
+            errors.append(f"{country}: za mało fotoradarów: {devices} < {limits['min_devices']}")
+        if sections < limits["min_sections"]:
+            errors.append(f"{country}: za mało odcinków: {sections} < {limits['min_sections']}")
 
     source = current["meta"].get("source_timestamp")
     if not source:
@@ -259,7 +275,9 @@ def check_against_previous(current: dict, previous: dict | None, quality: dict, 
 
     if previous is None:
         return errors
-    old_devices, old_sections = counts(previous)
+    previous_regions = region_counts(previous)
+    for country in sorted(previous_regions.keys() - regions.keys()):
+        errors.append(f"{country}: kraj z ostatniego wydania zniknął z bazy")
     previous_source = previous["meta"].get("source_timestamp")
     if source and previous_source and parse_time(source) < parse_time(previous_source):
         errors.append(f"dane OSM ({source}) są starsze niż w ostatnim wydaniu ({previous_source})")
@@ -273,10 +291,18 @@ def check_against_previous(current: dict, previous: dict | None, quality: dict, 
         return 0.0 if old == 0 else max(0.0, (new - old) / old * 100)
 
     checks = [
-        ("fotoradarów", old_devices, devices, quality["max_device_drop_percent"], quality["max_device_growth_percent"]),
-        ("odcinków", old_sections, sections, quality["max_section_drop_percent"], quality["max_section_growth_percent"]),
+        ("fotoradarów", 0, quality["max_device_drop_percent"], quality["max_device_growth_percent"]),
+        ("odcinków", 1, quality["max_section_drop_percent"], quality["max_section_growth_percent"]),
     ]
-    for label, old, new, max_drop, max_growth in checks:
+    # Kraj dodany w tym wydaniu nie ma z czym się porównać — pilnują go wartości minimalne.
+    compared = [(f"{label} ({country})", previous_regions[country][i], regions[country][i], max_drop, max_growth)
+                for country in sorted(previous_regions.keys() & regions.keys())
+                for label, i, max_drop, max_growth in checks]
+    small = quality["min_records_for_percent"]
+    for label, old, new, max_drop, max_growth in compared:
+        # Przy kilku rekordach jeden dodany lub usunięty to dziesiątki procent — porównanie nic nie mówi.
+        if max(old, new) < small:
+            continue
         if drop(old, new) > max_drop:
             message = f"podejrzany spadek liczby {label}: {old} → {new} (−{drop(old, new):.1f}%, limit {max_drop}%)"
             if allow_drop:
@@ -406,6 +432,7 @@ def command_validate(args: argparse.Namespace) -> int:
         "sourceProvider": current["meta"].get("source_provider") or "nieznany",
         "sourceUrl": current["meta"].get("source_url") or "",
         "schemaVersion": current["schema"],
+        "regions": sorted(region_counts(current), reverse=True),
         "deviceCount": devices,
         "sectionCount": sections,
         "incompleteSectionCount": int(current["meta"].get("section_incomplete_count", 0)),
@@ -468,8 +495,10 @@ def source_description(summary: dict) -> str:
     from urllib.parse import urlsplit
 
     provider = summary.get("sourceProvider") or "nieznany"
-    host = urlsplit(summary.get("sourceUrl") or "").hostname
-    return f"OpenStreetMap — ekstrakt Polski: {provider}" + (f" ({host})" if host else "")
+    hosts = dict.fromkeys(urlsplit(url).hostname for url in (summary.get("sourceUrl") or "").split(", "))
+    known = ", ".join(host for host in hosts if host)
+    regions = ", ".join(summary.get("regions") or ["PL"])
+    return f"OpenStreetMap — ekstrakty ({regions}): {provider}" + (f" ({known})" if known else "")
 
 
 def command_sign(args: argparse.Namespace) -> int:
@@ -551,7 +580,7 @@ def command_changelog(args: argparse.Namespace) -> int:
         f"- Dane OSM: {manifest['osmDataTimestamp']}\n- Wygenerowano: {manifest['generatedAt']}\n"
         f"- Fotoradary: {manifest['deviceCount']}, odcinkowe pomiary (zweryfikowane): {manifest['sectionCount']}\n"
         f"- Zmiany: {detail}\n- SHA-256: `{manifest['sha256']}`\n- Klucz podpisu: `{manifest['keyId']}`\n\n"
-        f"Dane: © OpenStreetMap contributors, ekstrakt: {manifest['source'].split('ekstrakt Polski: ')[-1]}. "
+        f"Dane: © OpenStreetMap contributors, {manifest['source'].split(' — ')[-1]}. "
         f"Baza jest udostępniana na licencji "
         f"Open Database License 1.0 (ODbL) — zob. DATA_LICENSE.md.\n"
     )

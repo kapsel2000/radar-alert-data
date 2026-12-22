@@ -1,5 +1,6 @@
 {
   "region": "poland",
+  "publish": ["poland", "germany"],
   "regions": {
     "poland": {
       "name": "Polska",
@@ -15,6 +16,24 @@
         {
           "name": "OpenStreetMap France",
           "url": "https://download.openstreetmap.fr/extracts/europe/poland.osm.pbf",
+          "checksum_urls": ["{url}.md5"]
+        }
+      ]
+    },
+    "germany": {
+      "name": "Niemcy",
+      "country_code": "DE",
+      "quality": "quality.json",
+      "max_extract_bytes": 8589934592,
+      "sources": [
+        {
+          "name": "Geofabrik",
+          "url": "https://download.geofabrik.de/europe/germany/germany-latest.osm.pbf",
+          "checksum_urls": ["{final_url}.md5", "{url}.md5"]
+        },
+        {
+          "name": "OpenStreetMap France",
+          "url": "https://download.openstreetmap.fr/extracts/europe/germany.osm.pbf",
           "checksum_urls": ["{url}.md5"]
         }
       ]

@@ -1,6 +1,8 @@
 {
-  "min_devices": 450,
-  "min_sections": 150,
+  "regions": {
+    "PL": {"min_devices": 450, "min_sections": 150, "bounding_box": {"min_lat": 48.9, "max_lat": 55.0, "min_lon": 14.0, "max_lon": 24.3}},
+    "DE": {"min_devices": 1, "min_sections": 0, "bounding_box": {"min_lat": 47.2, "max_lat": 55.1, "min_lon": 5.8, "max_lon": 15.1}}
+  },
   "max_device_drop_percent": 10,
   "max_section_drop_percent": 15,
   "max_device_growth_percent": 50,
@@ -9,5 +11,5 @@
   "min_section_length_m": 200,
   "max_section_length_m": 60000,
   "max_database_bytes": 20971520,
-  "bounding_box": {"min_lat": 48.9, "max_lat": 55.0, "min_lon": 14.0, "max_lon": 24.3}
+  "min_records_for_percent": 20
 }

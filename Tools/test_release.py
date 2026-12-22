@@ -16,13 +16,24 @@ from pathlib import Path
 from unittest import mock
 
 import build_radar_db
+import merge_regions
 import osm_sections
 import release as r
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "signing"
 # Klucz WYŁĄCZNIE do testów: jego ziarno jest publiczne, aplikacja nigdy mu nie ufa.
 TEST_SEED = hashlib.sha256(b"radar-alert TEST signing key - public, never trusted by the app").digest()
-QUALITY = json.loads((Path(__file__).resolve().parent.parent / "quality.json").read_text())
+REPOSITORY_QUALITY = json.loads((Path(__file__).resolve().parent.parent / "quality.json").read_text())
+
+
+def quality_for(*countries, min_devices=1, min_sections=0, **overrides) -> dict:
+    """Progi z repozytorium, z niskimi minimami dla małych baz testowych."""
+    regions = {c: {**REPOSITORY_QUALITY["regions"][c], "min_devices": min_devices, "min_sections": min_sections}
+               for c in countries}
+    return {**REPOSITORY_QUALITY, "min_records_for_percent": 0, "regions": regions, **overrides}
+
+
+QUALITY = quality_for("PL")
 
 
 def iso(moment: datetime) -> str:
@@ -130,7 +141,7 @@ class ContentChecks(TempDirTestCase):
 
 class ReleaseComparison(TempDirTestCase):
     def quality(self, **overrides):
-        return {**QUALITY, "min_devices": 1, "min_sections": 0, **overrides}
+        return quality_for("PL", **overrides)
 
     def test_suspicious_drop_blocks_release_unless_accepted(self):
         now = datetime.now(timezone.utc)
@@ -186,6 +197,70 @@ class ReleaseComparison(TempDirTestCase):
         self.assertEqual(r.data_version("2026-12-15T18:30:05Z"), 20261215183005)
 
 
+class RegionTests(TempDirTestCase):
+    """Połączona baza kilku krajów i progi pilnowane osobno dla każdego z nich."""
+
+    def region_db(self, name, country, devices, sections=(), days=1):
+        now = datetime.now(timezone.utc)
+        return make_db(self.dir / f"{name}.sqlite", devices=devices, sections=list(sections),
+                       imported_at=iso(now - timedelta(days=days - 1)), source_timestamp=iso(now - timedelta(days=days)),
+                       meta_overrides={"region": country, "source_provider": "Geofabrik", "source_file": f"{name}.pbf",
+                                       "source_url": f"https://download.geofabrik.de/{name}.osm.pbf"})
+
+    def merged(self, name, polish, german, days=1):
+        pl = self.region_db(f"{name}-pl", "PL", [device(i) for i in range(1, polish + 1)], [section(1)], days)
+        de = self.region_db(f"{name}-de", "DE", [device(1000 + i, lat=42.0, lon=9.0) for i in range(1, german + 1)],
+                            days=days + 1)
+        output = self.dir / f"{name}.sqlite"
+        merge_regions.merge([("PL", pl), ("DE", de)], output,
+                            iso(datetime.now(timezone.utc) - timedelta(days=days - 1)))
+        return r.read_database(output)
+
+    def test_merged_database_passes_checks_and_keeps_counts(self):
+        db = self.merged("m", 10, 30)
+        quality = quality_for("PL", "DE")
+        self.assertEqual(r.check_content(db, quality), [])
+        self.assertEqual(r.check_against_previous(db, None, quality, False), [])
+        self.assertEqual(r.counts(db), (40, 1))
+        self.assertEqual(r.region_counts(db), {"PL": (10, 1), "DE": (30, 0)})
+        self.assertEqual(db["meta"]["region"], "PL,DE")
+        oldest = min(v["source_timestamp"] for v in json.loads(db["meta"]["region_counts"]).values())
+        self.assertEqual(db["meta"]["source_timestamp"], oldest)
+
+    def test_adding_country_to_polish_release_is_not_suspicious_growth(self):
+        now = datetime.now(timezone.utc)
+        previous = r.read_database(make_db(self.dir / "old.sqlite", imported_at=iso(now - timedelta(days=7)),
+                                           source_timestamp=iso(now - timedelta(days=8))))
+        self.assertEqual(r.check_against_previous(self.merged("m", 10, 500), previous, quality_for("PL", "DE"), False), [])
+
+    def test_loss_in_small_country_is_not_hidden_by_large_one(self):
+        previous = self.merged("p", 20, 500, days=7)
+        current = self.merged("c", 10, 500)
+        errors = r.check_against_previous(current, previous, quality_for("PL", "DE"), False)
+        self.assertTrue(any("spadek liczby fotoradarów (PL)" in e for e in errors), errors)
+
+    def test_missing_country_blocks_release(self):
+        previous = self.merged("p", 10, 30, days=7)
+        only_poland = r.read_database(make_db(self.dir / "pl.sqlite"))
+        errors = r.check_against_previous(only_poland, previous, quality_for("PL", "DE"), True)
+        self.assertTrue(any("DE: kraj z ostatniego wydania zniknął" in e for e in errors), errors)
+        with self.assertRaises(SystemExit):
+            merge_regions.merge([("DE", self.dir / "nie-ma.sqlite")], self.dir / "x.sqlite")
+
+    def test_wrong_country_or_duplicate_object_is_rejected(self):
+        pl = self.region_db("pl", "PL", [device(1)])
+        same = self.region_db("de", "DE", [device(1)])
+        with self.assertRaises(SystemExit):
+            merge_regions.merge([("DE", pl)], self.dir / "x.sqlite")
+        with self.assertRaises(SystemExit):
+            merge_regions.merge([("PL", pl), ("DE", same)], self.dir / "x.sqlite")
+
+    def test_repository_configuration_is_consistent(self):
+        raw = json.loads(merge_regions.osm_download.DEFAULT_CONFIG.read_text())
+        codes = {raw["regions"][key]["country_code"] for key in raw["publish"]}
+        self.assertEqual(codes, REPOSITORY_QUALITY["regions"].keys())
+
+
 class SigningAndRelease(TempDirTestCase):
     def setUp(self):
         super().setUp()
@@ -202,7 +277,7 @@ class SigningAndRelease(TempDirTestCase):
         db = make_db(release_dir / "radars.sqlite")
         summary = self.dir / "summary.json"
         quality = self.dir / "quality.json"
-        quality.write_text(json.dumps({**QUALITY, "min_devices": 1, "min_sections": 0}))
+        quality.write_text(json.dumps(QUALITY))
         self.assertEqual(r.main(["validate", "--db", str(db), "--quality", str(quality), "--summary", str(summary)]), 0)
         public_file = next(self.keys_dir.glob("*.pub"))
         self.assertEqual(r.main(["manifest", "--db", str(db), "--summary", str(summary), "--public-key",

@@ -53,8 +53,8 @@ DEFAULT_CACHE = (
 DEFAULT_REPORT_DIR = TOOLS_DIR / "out"
 
 # Ekstrakt Geofabrik obejmuje też pas przygraniczny sąsiednich krajów, dlatego każde urządzenie
-# jest sprawdzane względem granicy Polski odczytanej z tego samego pliku (relacja ISO3166-1=PL).
-COUNTRY_CODE = "PL"
+# jest sprawdzane względem granicy kraju odczytanej z tego samego pliku (relacja ISO3166-1 = kod kraju
+# z pipeline.json). Jedno uruchomienie buduje bazę jednego kraju; łączy je merge_regions.py.
 # Dwa punkty bliżej niż tyle metrów uznajemy za to samo urządzenie (np. punkt na jezdni
 # i drugi punkt na słupie obok) albo za jedną instalację obejmującą oba kierunki.
 DUPLICATE_RADIUS_M = 25.0
@@ -218,11 +218,13 @@ def resolve_pbf(args: argparse.Namespace) -> tuple[Path, str, str]:
             sys.exit(f"Nie ma pliku: {path}")
         return path, args.url or f"plik lokalny {path.name}", args.source_name or "plik lokalny"
     cache = Path(args.cache_dir).expanduser()
+    if args.region:
+        cache /= args.region  # ekstrakty różnych krajów nie mogą się pomylić
     existing = sorted(cache.glob("*.osm.pbf"), key=lambda p: p.stat().st_mtime) if cache.is_dir() else []
     if existing and not args.refresh:
         print(f"Używam pobranego ekstraktu: {existing[-1]} (świeży: --refresh)")
         return existing[-1], args.url or f"plik lokalny {existing[-1].name}", args.source_name or "plik lokalny"
-    region, network, _ = osm_download.load_config(Path(args.config))
+    region, network, _ = osm_download.load_config(Path(args.config), args.region)
     if args.url:
         region.sources = [osm_download.Source("podany adres", args.url, ["{final_url}.md5", "{url}.md5"])]
     try:
@@ -434,7 +436,7 @@ def read_country_boundary(pbf: Path, country_code: str) -> "Boundary":
                 coordinates[obj.id] = (obj.location.lat, obj.location.lon)
                 progress.found += 1
     if missing_ways or len(coordinates) != len(node_ids):
-        sys.exit("Błąd: granica kraju w ekstrakcie jest niekompletna — nie da się odfiltrować Polski.")
+        sys.exit("Błąd: granica kraju w ekstrakcie jest niekompletna — nie da się odfiltrować kraju.")
 
     # Składanie linii w zamknięte pierścienie (linie łączą się końcami, w dowolnym zwrocie).
     by_end: dict[int, list[int]] = defaultdict(list)
@@ -578,13 +580,13 @@ def build_devices(
                     else:
                         stats["kierunek_relacji_zbyt_krotka_baza"] += 1
 
-    # 3. Kontrola współrzędnych: poprawny zakres i położenie w granicach Polski.
+    # 3. Kontrola współrzędnych: poprawny zakres i położenie w granicach kraju.
     valid: list[Device] = []
     for device in devices.values():
         if not (-90.0 <= device.lat <= 90.0 and -180.0 <= device.lon <= 180.0):
             stats["odrzucone_bledne_wspolrzedne"] += 1
         elif not boundary.contains(device.lat, device.lon):
-            stats["odrzucone_poza_granica_polski"] += 1
+            stats["odrzucone_poza_granica_kraju"] += 1
         else:
             valid.append(device)
     return valid
@@ -855,7 +857,7 @@ def load_stage(path: Path, previous: str) -> dict:
         return pickle.load(source)
 
 
-def stage_devices(work: Path, pbf: Path, source_url: str, source_name: str) -> None:
+def stage_devices(work: Path, country_code: str, pbf: Path, source_url: str, source_name: str) -> None:
     replication_timestamp = read_header_timestamp(pbf)
     print(f"Ekstrakt: {pbf.name} ({pbf.stat().st_size / 1e6:,.0f} MB), źródło: {source_name}, "
           f"stan danych OSM: {replication_timestamp or 'nieznany'}", flush=True)
@@ -863,15 +865,15 @@ def stage_devices(work: Path, pbf: Path, source_url: str, source_name: str) -> N
     cameras, relations = read_cameras_and_relations(pbf)
     print(f"Znalezione w OSM: {len(cameras)} punktów highway=speed_camera, {len(relations)} relacji enforcement",
           flush=True)
-    boundary = read_country_boundary(pbf, COUNTRY_CODE)
+    boundary = read_country_boundary(pbf, country_code)
     print(f"Granica kraju: {boundary.ring_count} obrysów, {boundary.vertex_count} wierzchołków", flush=True)
     members = read_nodes(pbf, relation_node_ids(relations) - cameras.keys(), "punkty należące do relacji")
     devices = build_devices(cameras, relations, members, boundary, stats)
     devices = merge_duplicates(devices, stats)
     print(f"Fotoradary po filtrach i połączeniu duplikatów: {len(devices)} "
-          f"(odrzucone poza Polską: {stats['odrzucone_poza_granica_polski']})", flush=True)
+          f"(odrzucone poza granicą {country_code}: {stats['odrzucone_poza_granica_kraju']})", flush=True)
     save_stage(work / "devices.pkl", {
-        "pbf_name": pbf.name, "pbf_path": str(pbf), "source_url": source_url, "source_name": source_name,
+        "country_code": country_code, "pbf_name": pbf.name, "pbf_path": str(pbf), "source_url": source_url, "source_name": source_name,
         "replication_timestamp": replication_timestamp, "cameras": cameras, "relations": relations,
         "members": members, "boundary": boundary, "devices": devices, "stats": stats,
     })
@@ -911,7 +913,7 @@ def stage_database(args: argparse.Namespace, work: Path) -> None:
     imported_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     meta = {
         "schema_version": str(SCHEMA_VERSION),
-        "region": COUNTRY_CODE,
+        "region": base["country_code"],
         "source": "OpenStreetMap",
         "source_provider": base["source_name"],
         "source_url": source_url,
@@ -975,14 +977,14 @@ def print_summary(meta: dict[str, str], output: Path, stats: Counter, report_dir
           f"nieznany {stats['kierunek_unknown']}")
     print(f"  Ograniczenie znane: {stats['z_ograniczeniem']}, nieznane: {stats['bez_ograniczenia']}")
     print(f"  Połączone duplikaty:            {stats['polaczone_duplikaty']}")
-    print(f"  Odrzucone, poza granicą Polski: {stats['odrzucone_poza_granica_polski']}")
+    print(f"  Odrzucone, poza granicą kraju:  {stats['odrzucone_poza_granica_kraju']}")
     print(f"  Odrzucone, błędne współrzędne:  {stats['odrzucone_bledne_wspolrzedne']}")
     print(f"  Pominięte kamery odcinkowe:     {stats['pominiete_kamery_pomiaru_odcinkowego']} (należą do OPP)")
     print(f"  Pominięte, inna kontrola:       {stats['pominiete_inna_kontrola_niz_predkosc']}")
     print()
     print("Odcinkowe pomiary prędkości (relacje OSM, nie liczba działających urządzeń):")
     print(f"  Relacje enforcement=average_speed:  {stats['opp_relacje_w_osm']}")
-    print(f"    odrzucone (poza Polską itp.):     {stats['opp_status_rejected']}")
+    print(f"    odrzucone (poza krajem itp.):     {stats['opp_status_rejected']}")
     print(f"    z wiarygodną geometrią:           {stats['opp_z_geometria']}")
     print(f"    obsługiwane przez aplikację:      {stats['opp_status_verified']}")
     print(f"      z ograniczeniem prędkości:      {stats['opp_verified_z_ograniczeniem']}")
@@ -1007,12 +1009,13 @@ def main() -> None:
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help="plik wynikowej bazy SQLite")
     parser.add_argument("--report-dir", default=str(DEFAULT_REPORT_DIR), help="katalog na raport i manifest")
     parser.add_argument("--config", default=str(osm_download.DEFAULT_CONFIG), help="źródła i limity (pipeline.json)")
+    parser.add_argument("--region", help="klucz regionu z pipeline.json (domyślnie pole „region”)")
     parser.add_argument("--stage", choices=["all", *STAGE_TITLES], default="all",
                         help="etap importu (w GitHub Actions każdy jest osobnym krokiem)")
     parser.add_argument("--work-dir", help="katalog na wyniki pośrednie etapów (wymagany dla --stage innego niż all)")
     args = parser.parse_args()
 
-    _, _, processing = osm_download.load_config(Path(args.config))
+    region, _, processing = osm_download.load_config(Path(args.config), args.region)
     PassProgress.interval = float(processing.get("progress_interval_s", 15))
     budget_s = float(processing.get("budget_s", 1200))
 
@@ -1034,7 +1037,7 @@ def main() -> None:
                     budget.arm()
                     try:
                         if stage == "devices":
-                            stage_devices(work, *source)
+                            stage_devices(work, region.country_code, *source)
                         elif stage == "sections":
                             stage_sections(work)
                         else:

@@ -228,7 +228,7 @@ def build_section(
     to_nodes = roles.get(("n", "to"), [])
     section_way_ids = roles.get(("w", "section"), [])
 
-    # Położenie: relacja musi dotyczyć Polski (ekstrakt obejmuje też pas przygraniczny sąsiadów).
+    # Położenie: relacja musi dotyczyć importowanego kraju (ekstrakt obejmuje też pas przygraniczny sąsiadów).
     anchor = [ref for ref in from_nodes + to_nodes + roles.get(("n", "device"), []) if ref in coordinates]
     if not anchor and section_way_ids:
         anchor = [ways[w].nodes[0] for w in section_way_ids if w in ways and ways[w].nodes[0] in coordinates]
@@ -238,7 +238,7 @@ def build_section(
         return section
     if not all(in_country(*coordinates[ref]) for ref in anchor):
         section.status = REJECTED
-        reasons.append("poza_polska")
+        reasons.append("poza_krajem")
         return section
 
     # Ograniczenie wyłącznie z relacji — nigdy z linii drogi ani sąsiednich obiektów.
