@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import signal
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -64,6 +65,17 @@ class StageFileTests(unittest.TestCase):
         boundary = importer.Boundary([[(50.0, 19.0), (50.0, 20.0), (51.0, 20.0), (51.0, 19.0), (50.0, 19.0)]])
         importer.save_stage(path, {"boundary": boundary})
         self.assertTrue(importer.load_stage(path, "x")["boundary"].contains(50.5, 19.5))
+
+
+class WriteDatabaseTests(unittest.TestCase):
+    def test_direction_just_below_360_is_stored_as_zero(self):
+        device = importer.Device(node_ids=[1], lat=50.0, lon=10.0, travel_bearings=[359.97],
+                                 updated_at="2026-12-01T00:00:00Z")
+        output = Path(tempfile.mkdtemp()) / "radars.sqlite"
+        importer.write_database([device], [], output, {}, importer.Counter())
+        connection = sqlite3.connect(output)
+        self.assertEqual(connection.execute("SELECT direction_deg, direction_kind FROM device").fetchone(), (0.0, "travel"))
+        connection.close()
 
 
 class PassProgressTests(unittest.TestCase):

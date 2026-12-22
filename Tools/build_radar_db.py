@@ -767,7 +767,7 @@ def write_database(
                     "speed_camera",
                     round(device.lat, 7),
                     round(device.lon, 7),
-                    None if direction is None else round(direction, 1),
+                    None if direction is None else round(direction, 1) % 360,  # 359,96° zaokrągla się do 360,0
                     kind,
                     maxspeed,
                     maxspeed_source,

@@ -9,12 +9,12 @@ Plik `radars.sqlite` publikowany w GitHub Releases tego repozytorium jest **baz�
 
 **Atrybucja:** © OpenStreetMap contributors — <https://www.openstreetmap.org/copyright>
 
-**Źródło:** codziennie aktualizowany ekstrakt Polski danych OpenStreetMap, pobierany z jednego z dwóch
+**Źródło:** codziennie aktualizowane ekstrakty Polski i Niemiec z danych OpenStreetMap, pobierane z jednego z dwóch
 bezpłatnych serwerów (kolejność i adresy w `pipeline.json`; dostawca każdego wydania jest zapisany
 w polu `source` jego `manifest.json` i w metadanych bazy `source_provider`, `source_url`):
 
-- Geofabrik GmbH — `poland-latest.osm.pbf` (<https://download.geofabrik.de/europe/poland.html>),
-- OpenStreetMap France — `poland.osm.pbf` (<https://download.openstreetmap.fr/extracts/europe/>),
+- Geofabrik GmbH — `poland-latest.osm.pbf` i `germany-latest.osm.pbf` (<https://download.geofabrik.de/europe.html>),
+- OpenStreetMap France — `poland.osm.pbf` i `germany.osm.pbf` (<https://download.openstreetmap.fr/extracts/europe/>),
   używany, gdy Geofabrik jest niedostępny albo zbyt wolny.
 
 Żaden z dostawców nie jest autorem danych; dane pozostają © OpenStreetMap contributors (ODbL).
@@ -25,7 +25,7 @@ przez workflow [`.github/workflows/build-database.yml`](.github/workflows/build-
 
 - punkty `highway=speed_camera` i relacje `type=enforcement` (`enforcement=maxspeed`,
   `enforcement=average_speed`) z OSM,
-- wyłącznie obiekty w granicach Polski (relacja granicy z tego samego ekstraktu),
+- wyłącznie obiekty w granicach Polski i Niemiec (relacja granicy z tego samego ekstraktu),
 - punkty bliżej niż 25 m są łączone w jedno urządzenie,
 - kierunek i ograniczenie prędkości pochodzą wyłącznie z tagów i ról w OSM,
 - odcinkowe pomiary są walidowane (ciągłość trasy, kierunek, długość) — status `verified`
