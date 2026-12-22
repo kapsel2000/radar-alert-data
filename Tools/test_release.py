@@ -300,6 +300,10 @@ class RegionPlanTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             plan(self.CONFIG, "x", fresh, self.TUESDAY)
 
+    def test_alert_only_after_repeated_failures(self):
+        created = {"a": "2026-12-14T05:00:00Z", "b": "2026-12-09T05:00:00Z"}
+        self.assertEqual(region_artifacts.overdue(created, self.TUESDAY), ["b"])
+
     def test_artifacts_from_forks_and_other_branches_are_ignored(self):
         def artifact(number, branch, day, head=1, expired=False):
             return {"id": number, "expired": expired, "created_at": f"2026-12-{day:02}T00:00:00Z",

@@ -51,6 +51,8 @@ poprawne wydanie zostaje bez zmian. Zadanie **notify** otwiera wtedy zgłoszenie
 „Automatyczne generowanie bazy nie powiodło się” w *Issues* (powiadomienie GitHub do właściciela;
 kolejne niepowodzenia dopisują komentarz), a pierwsze udane uruchomienie je zamyka.
 Ręcznie anulowane uruchomienie nie wywołuje powiadomienia.
+Sam nieudany import kraju (np. serwer z mapami odrzucił połączenie) nie otwiera zgłoszenia: jest ponawiany
+codziennie, a zgłoszenie pojawia się, gdy baza któregoś kraju ma ponad 12 dni.
 
 ## Limity czasu i pobieranie
 

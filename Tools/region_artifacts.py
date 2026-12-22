@@ -28,6 +28,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import osm_download  # noqa: E402
 
 CATCH_UP_DAYS = 7.5  # nieudany import jest więc ponawiany już następnego dnia
+# Serwery z mapami bywają niedostępne przez dzień lub dwa; zgłoszenie dopiero po kilku nieudanych ponowieniach.
+ALERT_DAYS = 12
 DATABASE = "radars.sqlite"
 
 
@@ -67,6 +69,12 @@ def plan(config: dict, requested: str, created: dict[str, str | None], now: date
             or (created.get(key) or "") < oldest]
 
 
+def overdue(created: dict[str, str], now: datetime) -> list[str]:
+    """Regiony, których ostatnia poprawna baza jest starsza niż ALERT_DAYS."""
+    limit = (now - timedelta(days=ALERT_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return [key for key, date in created.items() if date < limit]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=["plan", "fetch"])
@@ -85,12 +93,13 @@ def main(argv: list[str] | None = None) -> int:
         print("regions=" + json.dumps(plan(config, args.regions, created, datetime.now(timezone.utc))))
         return 0
 
-    missing = []
+    missing, created = [], {}
     for key in [args.only] if args.only else config["publish"]:
         artifact = newest(repository, key, branch)
         if artifact is None:
             missing.append(key)
             continue
+        created[key] = artifact["created_at"]
         archive = zipfile.ZipFile(io.BytesIO(gh_api(f"repos/{repository}/actions/artifacts/{artifact['id']}/zip")))
         directory = Path(args.out) / key
         directory.mkdir(parents=True, exist_ok=True)
@@ -99,6 +108,12 @@ def main(argv: list[str] | None = None) -> int:
     if missing:
         print(f"Brak poprawnej bazy: {', '.join(missing)}")
         return 0 if args.optional else 1
+    late = overdue(created, datetime.now(timezone.utc))
+    if late and not args.only:
+        print(f"Bazy starsze niż {ALERT_DAYS} dni: {', '.join(late)}")
+    if not args.only and os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            output.write(f"overdue={', '.join(late)}\n")
     return 0
 
 

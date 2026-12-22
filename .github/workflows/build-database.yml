@@ -184,6 +184,7 @@ jobs:
       valid: ${{ steps.validate.outputs.valid }}
       changed: ${{ steps.validate.outputs.changed }}
       data_version: ${{ steps.validate.outputs.data_version }}
+      overdue: ${{ steps.regions.outputs.overdue }}
     steps:
       - name: Pobranie repozytorium
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -207,6 +208,7 @@ jobs:
           echo "WORK=$work" >> "$GITHUB_ENV"
 
       - name: Najnowsze poprawne bazy wszystkich krajów
+        id: regions
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
@@ -347,6 +349,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           IMPORT: ${{ needs.import.result }}
+          OVERDUE: ${{ needs.build.outputs.overdue }}
           BUILD: ${{ needs.build.result }}
           PUBLISH: ${{ needs.publish.result }}
           VALID: ${{ needs.build.outputs.valid }}
@@ -358,13 +361,13 @@ jobs:
           if [ "$IMPORT" = "cancelled" ] || [ "$BUILD" = "cancelled" ] || [ "$PUBLISH" = "cancelled" ]; then
             echo "Uruchomienie anulowane ręcznie — bez powiadomienia."; exit 0
           fi
-          if [ "$IMPORT" = "success" ] && [ "$BUILD" = "success" ] && [ "$VALID" = "true" ] && { [ "$PUBLISH" = "success" ] || [ "$PUBLISH" = "skipped" ]; }; then
+          if [ -z "$OVERDUE" ] && [ "$BUILD" = "success" ] && [ "$VALID" = "true" ] && { [ "$PUBLISH" = "success" ] || [ "$PUBLISH" = "skipped" ]; }; then
             if [ -n "$open" ]; then
               gh issue close "$open" --repo "$GITHUB_REPOSITORY" --comment "Generowanie znów działa: $RUN_URL"
             fi
-            echo "Wynik poprawny — brak powiadomienia."; exit 0
+            echo "Wynik poprawny (import: $IMPORT; nieudane kraje są ponawiane jutro) — brak powiadomienia."; exit 0
           fi
-          body="Uruchomienie ($EVENT) zakończyło się błędem: import krajów — $IMPORT, kontrola jakości — $BUILD, publikacja — $PUBLISH.
+          body="Uruchomienie ($EVENT) zakończyło się błędem: import krajów — $IMPORT, kontrola jakości — $BUILD, publikacja — $PUBLISH. Kraje bez aktualizacji od ponad 12 dni: ${OVERDUE:-brak}.
           Szczegóły i komunikat błędu: $RUN_URL
 
           Nieudany kraj zachowuje w wydaniu poprzednią bazę, a jego import jest ponawiany codziennie.
