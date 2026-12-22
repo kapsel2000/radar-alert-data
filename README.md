@@ -135,15 +135,15 @@ w OSM usuwane i scalane — dlatego progi dotyczą tylko zmian podejrzanie duży
 
 | Próg | Wartość | Uzasadnienie |
 |---|---|---|
-| `min_devices` | PL 450, DE 3400 | Ostatni import: 613 w Polsce, 4559 w Niemczech. Spadek poniżej ~75% oznacza raczej błąd importu (np. brak relacji granicy) niż rzeczywistość. |
-| `min_sections` | PL 150, DE 0 | Ostatni import: 218 zweryfikowanych OPP w Polsce. W Niemczech OSM ma 16 relacji, ale żadna nie ma kompletnej trasy, więc nie są używane. |
+| `min_devices` | osobno dla kraju | Około 75% liczby z pierwszego importu (22.12.2026: 26 432 fotoradary w UE); 0 dla krajów z mniej niż 20 rekordami. Spadek poniżej ~75% oznacza raczej błąd importu (np. brak relacji granicy) niż rzeczywistość. |
+| `min_sections` | osobno dla kraju | Jak wyżej (22.12.2026: 1065 zweryfikowanych OPP w UE, w tym 218 w Polsce). W Niemczech OSM ma 16 relacji, ale żadna nie ma kompletnej trasy, więc nie są używane. |
 | `max_device_drop_percent` | 10 | Tygodniowe zmiany w OSM to pojedyncze urządzenia. Spadek o >10% w tydzień to prawie zawsze masowa edycja lub wandalizm. |
 | `max_section_drop_percent` | 15 | OPP jest mniej, a jedna edycja relacji może unieważnić kilka odcinków — próg nieco luźniejszy. |
 | `max_device_growth_percent`, `max_section_growth_percent` | 50 | Nagły wzrost zwykle oznacza błąd filtra granicy (urządzenia z krajów sąsiednich). |
 | `max_region_age_days` | 45 | Najstarsze dane kraju w wydaniu (kraj, którego import długo się nie udaje). |
 | `max_osm_age_days` | 10 | Wiek danych przy imporcie kraju. Oba źródła aktualizują ekstrakt codziennie. Starszy plik oznacza problem po stronie źródła. |
 | `min_section_length_m` / `max_section_length_m` | 200 / 60000 | Te same granice co walidator OPP w importerze. |
-| `max_database_bytes` | 20 MiB | Obecna baza (Polska i Niemcy) ma ok. 1,5 MB; aplikacja nie pobierze większego pliku. |
+| `max_database_bytes` | 20 MiB | Baza całej UE ma ok. 6,4 MB; aplikacja nie pobierze większego pliku. |
 | `bounding_box` | osobno dla kraju | Prostokąt otaczający kraj; importer dodatkowo filtruje według granicy z OSM. |
 
 Minimalne liczby, dopuszczalne spadki i wzrosty są sprawdzane **osobno dla każdego kraju** (w sumie ubytek
