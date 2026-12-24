@@ -15,7 +15,7 @@ Baza jest udostępniana na licencji **ODbL 1.0** — szczegóły w [DATA_LICENSE
 1. Workflow [Generowanie bazy](.github/workflows/build-database.yml) uruchamia się codziennie o 04:17 UTC
    albo ręcznie: zakładka *Actions* → *Generowanie bazy* → *Run workflow* (pole `regions`: puste = plan dnia,
    `wszystkie` albo klucze krajów po przecinku). Zadanie **plan** wybiera kraje, które mają dziś swój dzień
-   (`weekday` w `pipeline.json`), oraz zaległe: bez bazy albo z bazą starszą niż 7,5 dnia (nieudany import jest ponawiany następnego dnia).
+   (`weekday` w `pipeline.json`), oraz zaległe: te, które nie mają bazy ze swojego ostatniego dnia (nieudany import wraca więc następnego dnia).
 2. Zadanie **import** (bez sekretów, tylko odczyt repozytorium) działa po kolei dla każdego kraju:
    - uruchamia testy narzędzi,
    - **diagnostyka połączenia**: DNS (IPv4 i IPv6), połączenie TCP z każdym adresem serwera, nagłówki HTTP,
@@ -46,13 +46,14 @@ Baza jest udostępniana na licencji **ODbL 1.0** — szczegóły w [DATA_LICENSE
    Releases API, weryfikuje podpis, rozmiar, SHA-256 i zawartość, po czym aktywuje bazę,
    gdy nie trwa monitorowanie ani pomiar.
 
-Nieudany import lub kontrola kończy workflow błędem — nic nie jest publikowane, a ostatnie
+Nieudane łączenie, kontrola lub publikacja kończy workflow błędem — nic nie jest publikowane, a ostatnie
 poprawne wydanie zostaje bez zmian. Zadanie **notify** otwiera wtedy zgłoszenie
 „Automatyczne generowanie bazy nie powiodło się” w *Issues* (powiadomienie GitHub do właściciela;
 kolejne niepowodzenia dopisują komentarz), a pierwsze udane uruchomienie je zamyka.
 Ręcznie anulowane uruchomienie nie wywołuje powiadomienia.
 Sam nieudany import kraju (np. serwer z mapami odrzucił połączenie) nie otwiera zgłoszenia: jest ponawiany
-codziennie, a zgłoszenie pojawia się, gdy baza któregoś kraju ma ponad 12 dni.
+do trzech razy tego samego dnia (po 5, 15 i 30 minutach, za każdym razem na nowej maszynie, bo serwery odrzucają
+tylko część adresów GitHub), potem codziennie, i nie oznacza uruchomienia jako błędnego. Zgłoszenie pojawia się, gdy baza któregoś kraju ma ponad 12 dni.
 
 ## Limity czasu i pobieranie
 

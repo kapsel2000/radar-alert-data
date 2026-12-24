@@ -293,12 +293,27 @@ class RegionPlanTests(unittest.TestCase):
         fresh = {"a": "2026-12-21T05:00:00Z", "b": "2026-12-15T05:00:00Z", "c": "2026-12-16T05:00:00Z"}
         plan = region_artifacts.plan
         self.assertEqual(plan(self.CONFIG, "", fresh, self.TUESDAY), ["b"])
-        self.assertEqual(plan(self.CONFIG, "", {**fresh, "a": None, "c": "2026-12-09T05:00:00Z"}, self.TUESDAY),
+        self.assertEqual(plan(self.CONFIG, "", {**fresh, "a": None, "c": "2026-12-15T23:00:00Z"}, self.TUESDAY),
                          ["a", "b", "c"])
         self.assertEqual(plan(self.CONFIG, "wszystkie", fresh, self.TUESDAY), ["a", "b", "c"])
         self.assertEqual(plan(self.CONFIG, "c, a", fresh, self.TUESDAY), ["c", "a"])
         with self.assertRaises(SystemExit):
             plan(self.CONFIG, "x", fresh, self.TUESDAY)
+
+    def test_failed_country_returns_next_day_even_when_its_data_is_recent(self):
+        # Kraj „b” (wtorek) był importowany ręcznie w niedzielę, a we wtorek się nie udał.
+        created = {"a": "2026-12-21T05:00:00Z", "b": "2026-12-20T20:00:00Z", "c": "2026-12-16T05:00:00Z"}
+        config = {**self.CONFIG, "publish": ["a", "b"]}
+        thursday = datetime(2026, 12, 24, 5, tzinfo=timezone.utc)
+        self.assertEqual(region_artifacts.plan(config, "", created, thursday), ["b"])
+        created["b"] = "2026-12-24T05:30:00Z"
+        self.assertEqual(region_artifacts.plan(config, "", created, datetime(2026, 12, 25, 5, tzinfo=timezone.utc)), [])
+
+    def test_only_countries_without_database_from_this_run_are_retried(self):
+        artifacts = [{"name": "region-a", "expired": False}, {"name": "region-b", "expired": True},
+                     {"name": "candidate", "expired": False}]
+        self.assertEqual(region_artifacts.remaining(["a", "b", "c"], artifacts), ["b", "c"])
+        self.assertEqual(region_artifacts.remaining(["a"], artifacts), [])
 
     def test_alert_only_after_repeated_failures(self):
         created = {"a": "2026-12-14T05:00:00Z", "b": "2026-12-09T05:00:00Z"}

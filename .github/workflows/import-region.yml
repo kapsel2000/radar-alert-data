@@ -1,0 +1,124 @@
+# Import jednego kraju. Wywoływany wyłącznie z build-database.yml: raz według planu dnia i do trzech razy
+# ponownie. Każde wywołanie dostaje od GitHub nową maszynę, zwykle z innym adresem IP, a to właśnie
+# część tych adresów bywa odrzucana przez serwery z ekstraktami. Bez sekretów, tylko prawo odczytu.
+name: Import kraju
+
+on:
+  workflow_call:
+    inputs:
+      region:
+        description: "Klucz regionu z pipeline.json"
+        type: string
+        required: true
+      allow_drop:
+        type: boolean
+        default: false
+
+permissions: {}
+
+env:
+  PYTHON_VERSION: "3.13"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  import:
+    name: ${{ inputs.region }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Nieudany kraj nie kończy całego uruchomienia błędem: zostaje jego poprzednia baza, a import jest ponawiany.
+    # O kraju, którego długo nie udaje się zaktualizować, informuje zadanie „notify”.
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    env:
+      REGION: ${{ inputs.region }}
+    steps:
+      - name: Pobranie repozytorium
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Zależności (wersje przypięte, wyłącznie gotowe pakiety binarne)
+        timeout-minutes: 5
+        run: "python -m pip install --only-binary=:all: --require-hashes -r requirements.txt"
+
+      - name: Testy importu, pobierania i narzędzi publikacji
+        timeout-minutes: 5
+        run: python -u -m unittest discover -s Tools -p "test_*.py"
+
+      - name: Katalogi robocze
+        run: |
+          umask 077
+          work="$(mktemp -d "$RUNNER_TEMP/radar.XXXXXX")"
+          mkdir -p "$work/osm" "$work/stage" "$work/out"
+          echo "WORK=$work" >> "$GITHUB_ENV"
+          echo "### Czas etapów" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Diagnostyka połączenia
+        timeout-minutes: 3
+        run: python -u Tools/osm_download.py diagnose --region "$REGION" --plan-dir "$WORK/osm"
+
+      - name: Pobranie sumy kontrolnej i wybór źródła
+        timeout-minutes: 10
+        run: python -u Tools/osm_download.py checksum --region "$REGION" --plan-dir "$WORK/osm"
+
+      - name: Pobranie ekstraktu OSM (limit 20 min z ponowieniami)
+        timeout-minutes: 22
+        run: python -u Tools/osm_download.py fetch --region "$REGION" --plan-dir "$WORK/osm"
+
+      - name: Weryfikacja integralności (MD5, rozmiar, nagłówek PBF)
+        timeout-minutes: 3
+        run: python -u Tools/osm_download.py verify --region "$REGION" --plan-dir "$WORK/osm"
+
+      # Przetwarzanie: łączny limit 20 min dla trzech kroków pilnuje importer (czas startu zapisany
+      # w katalogu roboczym); limity kroków niżej są tylko zabezpieczeniem.
+      - name: Import fotoradarów
+        timeout-minutes: 20
+        run: |
+          plan="$WORK/osm/source.json"
+          python -u Tools/build_radar_db.py --region "$REGION" --stage devices --work-dir "$WORK/stage" \
+            --pbf "$WORK/osm/$(jq -r .file_name "$plan")" --url "$(jq -r .final_url "$plan")" \
+            --source-name "$(jq -r .source "$plan")"
+
+      - name: Import OPP
+        timeout-minutes: 20
+        run: python -u Tools/build_radar_db.py --region "$REGION" --stage sections --work-dir "$WORK/stage"
+
+      - name: Generowanie SQLite
+        timeout-minutes: 5
+        run: |
+          python -u Tools/build_radar_db.py --region "$REGION" --stage database --work-dir "$WORK/stage" \
+            --output "$WORK/out/radars.sqlite" --report-dir "$WORK/out"
+          rm -rf "$WORK/osm" "$WORK/stage"
+
+      - name: Kontrola jakości kraju
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALLOW_DROP: ${{ inputs.allow_drop }}
+        run: |
+          python -u Tools/region_artifacts.py fetch --only "$REGION" --optional --out "$WORK/previous"
+          args=()
+          if [ "$ALLOW_DROP" = "true" ]; then args+=(--allow-drop); fi
+          python -u Tools/release.py validate-region --db "$WORK/out/radars.sqlite" --quality quality.json \
+            --previous "$WORK/previous/$REGION/radars.sqlite" "${args[@]}"
+
+      - name: Zapis bazy kraju (używana w wydaniach do następnego importu)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: region-${{ inputs.region }}
+          path: |
+            ${{ env.WORK }}/out/radars.sqlite
+            ${{ env.WORK }}/out/import_report.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Sprzątanie plików tymczasowych
+        if: always()
+        run: if [ -n "${WORK:-}" ]; then rm -rf "$WORK"; fi

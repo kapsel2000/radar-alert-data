@@ -1,6 +1,6 @@
 # Codzienne generowanie i publikacja bazy fotoradarów oraz odcinkowych pomiarów prędkości.
 #
-# Zadanie „import” działa osobno dla każdego kraju, „build” łączy kraje i kontroluje jakość; oba nie mają dostępu
+# Zadanie „import” (import-region.yml) działa osobno dla każdego kraju, a nieudane kraje są ponawiane; „build” łączy kraje i kontroluje jakość; oba nie mają dostępu
 # do żadnego sekretu i mają tylko prawo odczytu repozytorium.
 # Zadanie „publish” działa w środowisku „release” (tam jest klucz podpisujący), uruchamia się
 # wyłącznie z gałęzi main, wyłącznie po udanej kontroli jakości i tylko wtedy, gdy dane się zmieniły.
@@ -64,117 +64,167 @@ jobs:
         run: python3 Tools/region_artifacts.py plan --regions "$REGIONS" | tee -a "$GITHUB_OUTPUT"
 
   import:
-    name: Import (${{ matrix.region }})
+    name: Import
     needs: plan
     strategy:
-      # Nieudany kraj nie przerywa pozostałych; w wydaniu zostaje jego poprzednia baza.
       fail-fast: false
       # Kraje po kolei: bezpłatne serwery z ekstraktami nie dostają od nas dwóch dużych pobrań naraz.
       max-parallel: 1
       matrix:
         region: ${{ fromJSON(needs.plan.outputs.regions) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    uses: ./.github/workflows/import-region.yml
+    with:
+      region: ${{ matrix.region }}
+      allow_drop: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_drop }}
     permissions:
       contents: read
       actions: read
-    env:
-      REGION: ${{ matrix.region }}
+
+  # Nieudane kraje próbujemy jeszcze do trzech razy, po rosnącej przerwie i na nowych maszynach. Gdy wszystkie
+  # się udały, te zadania są pomijane. Kraj nieudany także po ponowieniach wraca do planu następnego dnia.
+  remaining-1:
+    name: Do ponowienia (1/3)
+    needs: [plan, import]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.import.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      regions: ${{ steps.remaining.outputs.regions }}
     steps:
       - name: Pobranie repozytorium
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
-      - name: Zależności (wersje przypięte, wyłącznie gotowe pakiety binarne)
-        timeout-minutes: 5
-        run: "python -m pip install --only-binary=:all: --require-hashes -r requirements.txt"
-
-      - name: Testy importu, pobierania i narzędzi publikacji
-        timeout-minutes: 5
-        run: python -u -m unittest discover -s Tools -p "test_*.py"
-
-      - name: Katalogi robocze
-        run: |
-          umask 077
-          work="$(mktemp -d "$RUNNER_TEMP/radar.XXXXXX")"
-          mkdir -p "$work/osm" "$work/stage" "$work/out"
-          echo "WORK=$work" >> "$GITHUB_ENV"
-          echo "### Czas etapów" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Diagnostyka połączenia
-        timeout-minutes: 3
-        run: python -u Tools/osm_download.py diagnose --region "$REGION" --plan-dir "$WORK/osm"
-
-      - name: Pobranie sumy kontrolnej i wybór źródła
-        timeout-minutes: 10
-        run: python -u Tools/osm_download.py checksum --region "$REGION" --plan-dir "$WORK/osm"
-
-      - name: Pobranie ekstraktu OSM (limit 20 min z ponowieniami)
-        timeout-minutes: 22
-        run: python -u Tools/osm_download.py fetch --region "$REGION" --plan-dir "$WORK/osm"
-
-      - name: Weryfikacja integralności (MD5, rozmiar, nagłówek PBF)
-        timeout-minutes: 3
-        run: python -u Tools/osm_download.py verify --region "$REGION" --plan-dir "$WORK/osm"
-
-      # Przetwarzanie: łączny limit 20 min dla trzech kroków pilnuje importer (czas startu zapisany
-      # w katalogu roboczym); limity kroków niżej są tylko zabezpieczeniem.
-      - name: Import fotoradarów
-        timeout-minutes: 20
-        run: |
-          plan="$WORK/osm/source.json"
-          python -u Tools/build_radar_db.py --region "$REGION" --stage devices --work-dir "$WORK/stage" \
-            --pbf "$WORK/osm/$(jq -r .file_name "$plan")" --url "$(jq -r .final_url "$plan")" \
-            --source-name "$(jq -r .source "$plan")"
-
-      - name: Import OPP
-        timeout-minutes: 20
-        run: python -u Tools/build_radar_db.py --region "$REGION" --stage sections --work-dir "$WORK/stage"
-
-      - name: Generowanie SQLite
-        timeout-minutes: 5
-        run: |
-          python -u Tools/build_radar_db.py --region "$REGION" --stage database --work-dir "$WORK/stage" \
-            --output "$WORK/out/radars.sqlite" --report-dir "$WORK/out"
-          rm -rf "$WORK/osm" "$WORK/stage"
-
-      - name: Kontrola jakości kraju
-        timeout-minutes: 5
+      - name: Kraje bez bazy z tego uruchomienia
+        id: remaining
         env:
           GH_TOKEN: ${{ github.token }}
-          ALLOW_DROP: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_drop }}
-        run: |
-          python -u Tools/region_artifacts.py fetch --only "$REGION" --optional --out "$WORK/previous"
-          args=()
-          if [ "$ALLOW_DROP" = "true" ]; then args+=(--allow-drop); fi
-          python -u Tools/release.py validate-region --db "$WORK/out/radars.sqlite" --quality quality.json \
-            --previous "$WORK/previous/$REGION/radars.sqlite" "${args[@]}"
+          REGIONS: ${{ needs.plan.outputs.regions }}
+        run: python3 Tools/region_artifacts.py remaining --regions "$REGIONS" | tee -a "$GITHUB_OUTPUT"
 
-      - name: Zapis bazy kraju (używana w wydaniach do następnego importu)
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Przerwa przed ponowieniem (5 min)
+        if: steps.remaining.outputs.regions != '[]'
+        run: sleep 300
+
+  retry-1:
+    name: Ponowienie 1
+    needs: remaining-1
+    if: ${{ !cancelled() && needs.remaining-1.result == 'success' && needs.remaining-1.outputs.regions != '[]' }}
+    strategy:
+      fail-fast: false
+      # Kraje po kolei: bezpłatne serwery z ekstraktami nie dostają od nas dwóch dużych pobrań naraz.
+      max-parallel: 1
+      matrix:
+        region: ${{ fromJSON(needs.remaining-1.outputs.regions) }}
+    uses: ./.github/workflows/import-region.yml
+    with:
+      region: ${{ matrix.region }}
+      allow_drop: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_drop }}
+    permissions:
+      contents: read
+      actions: read
+
+  remaining-2:
+    name: Do ponowienia (2/3)
+    needs: [plan, remaining-1, retry-1]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.remaining-1.outputs.regions != '[]' && needs.remaining-1.outputs.regions != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      regions: ${{ steps.remaining.outputs.regions }}
+    steps:
+      - name: Pobranie repozytorium
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: region-${{ matrix.region }}
-          path: |
-            ${{ env.WORK }}/out/radars.sqlite
-            ${{ env.WORK }}/out/import_report.json
-          retention-days: 90
-          if-no-files-found: error
+          persist-credentials: false
 
-      - name: Sprzątanie plików tymczasowych
-        if: always()
-        run: if [ -n "${WORK:-}" ]; then rm -rf "$WORK"; fi
+      - name: Kraje bez bazy z tego uruchomienia
+        id: remaining
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGIONS: ${{ needs.plan.outputs.regions }}
+        run: python3 Tools/region_artifacts.py remaining --regions "$REGIONS" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Przerwa przed ponowieniem (15 min)
+        if: steps.remaining.outputs.regions != '[]'
+        run: sleep 900
+
+  retry-2:
+    name: Ponowienie 2
+    needs: remaining-2
+    if: ${{ !cancelled() && needs.remaining-2.result == 'success' && needs.remaining-2.outputs.regions != '[]' }}
+    strategy:
+      fail-fast: false
+      # Kraje po kolei: bezpłatne serwery z ekstraktami nie dostają od nas dwóch dużych pobrań naraz.
+      max-parallel: 1
+      matrix:
+        region: ${{ fromJSON(needs.remaining-2.outputs.regions) }}
+    uses: ./.github/workflows/import-region.yml
+    with:
+      region: ${{ matrix.region }}
+      allow_drop: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_drop }}
+    permissions:
+      contents: read
+      actions: read
+
+  remaining-3:
+    name: Do ponowienia (3/3)
+    needs: [plan, remaining-2, retry-2]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.remaining-2.outputs.regions != '[]' && needs.remaining-2.outputs.regions != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      regions: ${{ steps.remaining.outputs.regions }}
+    steps:
+      - name: Pobranie repozytorium
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Kraje bez bazy z tego uruchomienia
+        id: remaining
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGIONS: ${{ needs.plan.outputs.regions }}
+        run: python3 Tools/region_artifacts.py remaining --regions "$REGIONS" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Przerwa przed ponowieniem (30 min)
+        if: steps.remaining.outputs.regions != '[]'
+        run: sleep 1800
+
+  retry-3:
+    name: Ponowienie 3
+    needs: remaining-3
+    if: ${{ !cancelled() && needs.remaining-3.result == 'success' && needs.remaining-3.outputs.regions != '[]' }}
+    strategy:
+      fail-fast: false
+      # Kraje po kolei: bezpłatne serwery z ekstraktami nie dostają od nas dwóch dużych pobrań naraz.
+      max-parallel: 1
+      matrix:
+        region: ${{ fromJSON(needs.remaining-3.outputs.regions) }}
+    uses: ./.github/workflows/import-region.yml
+    with:
+      region: ${{ matrix.region }}
+      allow_drop: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_drop }}
+    permissions:
+      contents: read
+      actions: read
 
   build:
     name: Łączenie krajów i kontrola jakości
-    needs: import
+    needs: [plan, import, retry-1, retry-2, retry-3]
     # Także po nieudanym imporcie któregoś kraju.
-    if: ${{ !cancelled() && needs.import.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.import.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -185,6 +235,7 @@ jobs:
       changed: ${{ steps.validate.outputs.changed }}
       data_version: ${{ steps.validate.outputs.data_version }}
       overdue: ${{ steps.regions.outputs.overdue }}
+      failed: ${{ steps.failed.outputs.regions }}
     steps:
       - name: Pobranie repozytorium
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -206,6 +257,18 @@ jobs:
           work="$(mktemp -d "$RUNNER_TEMP/radar.XXXXXX")"
           mkdir -p "$work/regions" "$work/out"
           echo "WORK=$work" >> "$GITHUB_ENV"
+
+      - name: Kraje nieudane mimo ponowień
+        id: failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGIONS: ${{ needs.plan.outputs.regions }}
+        run: |
+          python -u Tools/region_artifacts.py remaining --regions "$REGIONS" | tee -a "$GITHUB_OUTPUT"
+          failed="$(tail -n 1 "$GITHUB_OUTPUT" | cut -d= -f2-)"
+          if [ "$failed" != "[]" ]; then
+            echo "::warning title=Generowanie bazy::Nieudany import mimo ponowień: $failed. Zostają poprzednie bazy, kolejna próba jutro."
+          fi
 
       - name: Najnowsze poprawne bazy wszystkich krajów
         id: regions
@@ -338,7 +401,7 @@ jobs:
   # Ostatnie poprawne wydanie zostaje bez zmian, a aplikacja dalej z niego korzysta.
   notify:
     name: Powiadomienie o wyniku
-    needs: [import, build, publish]
+    needs: [plan, import, build, publish]
     if: always() && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -348,7 +411,9 @@ jobs:
       - name: Zgłoszenie przy niepowodzeniu, zamknięcie po sukcesie
         env:
           GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.plan.result }}
           IMPORT: ${{ needs.import.result }}
+          FAILED: ${{ needs.build.outputs.failed }}
           OVERDUE: ${{ needs.build.outputs.overdue }}
           BUILD: ${{ needs.build.result }}
           PUBLISH: ${{ needs.publish.result }}
@@ -365,12 +430,12 @@ jobs:
             if [ -n "$open" ]; then
               gh issue close "$open" --repo "$GITHUB_REPOSITORY" --comment "Generowanie znów działa: $RUN_URL"
             fi
-            echo "Wynik poprawny (import: $IMPORT; nieudane kraje są ponawiane jutro) — brak powiadomienia."; exit 0
+            echo "Wynik poprawny (nieudane kraje: ${FAILED:-[]}, ponowienie jutro) — brak powiadomienia."; exit 0
           fi
-          body="Uruchomienie ($EVENT) zakończyło się błędem: import krajów — $IMPORT, kontrola jakości — $BUILD, publikacja — $PUBLISH. Kraje bez aktualizacji od ponad 12 dni: ${OVERDUE:-brak}.
+          body="Uruchomienie ($EVENT) zakończyło się błędem: plan — $PLAN, nieudane kraje — ${FAILED:-nieznane}, kontrola jakości — $BUILD, publikacja — $PUBLISH. Kraje bez aktualizacji od ponad 12 dni: ${OVERDUE:-brak}.
           Szczegóły i komunikat błędu: $RUN_URL
 
-          Nieudany kraj zachowuje w wydaniu poprzednią bazę, a jego import jest ponawiany codziennie.
+          Nieudany kraj zachowuje w wydaniu poprzednią bazę, a jego import jest ponawiany trzy razy tego samego dnia i codziennie w kolejnych.
           Gdy nie powiodła się kontrola jakości lub publikacja, zostaje ostatnie poprawne wydanie.
           Ponowne uruchomienie: Actions → Generowanie bazy → Run workflow."
           if [ -n "$open" ]; then
