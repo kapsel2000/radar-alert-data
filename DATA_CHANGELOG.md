@@ -5,6 +5,7 @@ Wydanie powstaje tylko wtedy, gdy zmieniła się treść rekordów (nie same met
 
 | Wydanie | Dane OSM | Fotoradary | Odcinkowe pomiary | Zmiany względem poprzedniego |
 |---|---|---|---|---|
+| data-20261229060621 | 2026-12-19 | 26445 | 1064 | fotoradary +6 / −1 / zmienione 24; odcinki +0 / −0 / zmienione 0 |
 | data-20261228054419 | 2026-12-19 | 26440 | 1064 | fotoradary +0 / −2 / zmienione 0; odcinki +0 / −0 / zmienione 8 |
 | data-20261227054718 | 2026-12-19 | 26442 | 1064 | fotoradary +9 / −0 / zmienione 0; odcinki +0 / −0 / zmienione 0 |
 | data-20261226052030 | 2026-12-19 | 26433 | 1064 | fotoradary +0 / −0 / zmienione 6; odcinki +0 / −0 / zmienione 0 |
