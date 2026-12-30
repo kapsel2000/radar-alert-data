@@ -46,12 +46,48 @@ def read_region(path: Path, country_code: str) -> tuple[dict[str, str], list[tup
     return meta, devices, sections
 
 
-def merge(inputs: list[tuple[str, Path]], output: Path, imported_at: str | None = None) -> dict[str, str]:
+# Kierunki różniące się bardziej niż tyle stopni to inna jezdnia albo inna droga, więc inny fotoradar.
+SUPPLEMENT_DIRECTION_TOLERANCE_DEG = 45.0
+
+
+def same_direction(kind: str, bearing: float | None, other_kind: str, other_bearing: float | None) -> bool:
+    if "unknown" in (kind, other_kind):
+        return True
+    difference = build_radar_db.angle_diff(bearing, other_bearing)
+    if "axis" in (kind, other_kind):
+        difference = min(difference, 180.0 - difference)
+    return difference <= SUPPLEMENT_DIRECTION_TOLERANCE_DEG
+
+
+def supplement_rows(supplements: dict, country_code: str, devices: list[tuple]) -> list[tuple]:
+    """Własne uzupełnienia kraju bez tych, które są już w OSM (fotoradar w pobliżu, zgodny kierunek)."""
+    rows = []
+    for item in supplements.get("devices", []):
+        if item["region"] != country_code:
+            continue
+        known = next((row for row in devices if row[1] == build_radar_db.SPEED_CAMERA
+                      and build_radar_db.haversine_m(item["lat"], item["lon"], row[2], row[3]) <= supplements["match_radius_m"]
+                      and same_direction(item["direction_kind"], item["direction_deg"], row[5], row[4])), None)
+        if known:
+            print(f"Uzupełnienie {item['id']} pominięte: w OpenStreetMap jest już {known[0]} (wpis można usunąć)")
+            continue
+        limit = item["maxspeed_kmh"]
+        quality = ("minimal", "partial", "complete")[(item["direction_kind"] != "unknown") + (limit is not None)]
+        rows.append((item["id"], build_radar_db.SPEED_CAMERA, float(item["lat"]), float(item["lon"]), item["direction_deg"],
+                     item["direction_kind"], limit, None if limit is None else "own", quality, "own", item["source"],
+                     f"{item['added']}T00:00:00Z"))
+    return rows
+
+
+def merge(
+    inputs: list[tuple[str, Path]], output: Path, imported_at: str | None = None, supplements: dict | None = None
+) -> dict[str, str]:
     """``inputs``: pary (kod kraju, baza kraju). Zwraca metadane połączonej bazy."""
     metas, devices, sections, region_counts, seen = [], [], [], {}, set()
     for country_code, path in inputs:
         meta, region_devices, region_sections = read_region(path, country_code)
         metas.append(meta)
+        region_devices += supplement_rows(supplements or {}, country_code, region_devices)
         # Bazy krajów są z różnych dni, więc obiekt przy zmienionej granicy może być w dwóch — zostaje pierwszy.
         region_devices = [row for row in region_devices if row[0] not in seen]
         region_sections = [row for row in region_sections if row[0] not in seen]
@@ -105,13 +141,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--config", default=str(osm_download.DEFAULT_CONFIG))
     parser.add_argument("--input", required=True, help="katalog z podkatalogami regionów")
     parser.add_argument("--output", required=True)
+    parser.add_argument("--supplements", help="plik z fotoradarami spoza OSM (supplements.json)")
     args = parser.parse_args(argv)
 
     config = Path(args.config)
     keys = json.loads(config.read_text())["publish"]
     inputs = [(osm_download.load_config(config, key)[0].country_code, Path(args.input) / key / "radars.sqlite")
               for key in keys]
-    meta = merge(inputs, Path(args.output))
+    supplements = json.loads(Path(args.supplements).read_text()) if args.supplements else None
+    meta = merge(inputs, Path(args.output), supplements=supplements)
     print(f"Połączona baza: {meta['device_count']} fotoradarów, {meta['section_count']} odcinków, "
           f"{meta['red_light_count']} kamer na czerwone światło")
     for country, values in json.loads(meta["region_counts"]).items():

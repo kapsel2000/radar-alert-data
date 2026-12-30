@@ -1,0 +1,36 @@
+{
+  "comment": "Fotoradary, których nie ma jeszcze w OpenStreetMap. merge_regions.py pomija wpis, gdy w promieniu match_radius_m pojawi się fotoradar z OSM dla tego samego kierunku. Pozycje są przybliżone (miejsce podane przez ZDM, naniesione na drogę), ograniczenia to limit drogi. direction_kind: travel = kierunek jazdy, axis = znana tylko oś drogi, unknown = brak danych.",
+  "match_radius_m": 250,
+  "devices": [
+    {
+      "id": "own-waw-niepodleglosci-woronicza", "region": "PL", "place": "Warszawa, al. Niepodległości przy ul. Woronicza",
+      "lat": 52.18915, "lon": 21.01706, "direction_deg": 161.5, "direction_kind": "axis", "maxspeed_kmh": 50,
+      "source": "https://zdm.waw.pl/aktualnosci/lamiacy-przepisy-w-blasku-fleszy-coraz-blizej-nowych-fotoradarow/", "added": "2026-12-30"
+    },
+    {
+      "id": "own-waw-wilanowska-194", "region": "PL", "place": "Warszawa, al. Wilanowska na wysokości nr 194",
+      "lat": 52.17642, "lon": 21.03901, "direction_deg": 111.0, "direction_kind": "axis", "maxspeed_kmh": 50,
+      "source": "https://zdm.waw.pl/aktualnosci/lamiacy-przepisy-w-blasku-fleszy-coraz-blizej-nowych-fotoradarow/", "added": "2026-12-30"
+    },
+    {
+      "id": "own-waw-most-gdanski-wschod", "region": "PL", "place": "Warszawa, most Gdański, wschodni przyczółek",
+      "lat": 52.26204, "lon": 21.01385, "direction_deg": 64.0, "direction_kind": "axis", "maxspeed_kmh": 50,
+      "source": "https://zdm.waw.pl/aktualnosci/lamiacy-przepisy-w-blasku-fleszy-coraz-blizej-nowych-fotoradarow/", "added": "2026-12-30"
+    },
+    {
+      "id": "own-waw-solidarnosci-szwedzka", "region": "PL", "place": "Warszawa, al. „Solidarności” przy ul. Szwedzkiej",
+      "lat": 52.26013, "lon": 21.04726, "direction_deg": 54.0, "direction_kind": "axis", "maxspeed_kmh": 60,
+      "source": "https://zdm.waw.pl/aktualnosci/lamiacy-przepisy-w-blasku-fleszy-coraz-blizej-nowych-fotoradarow/", "added": "2026-12-30"
+    },
+    {
+      "id": "own-waw-armii-ludowej-rozbrat", "region": "PL", "place": "Warszawa, al. Armii Ludowej przy przystanku Rozbrat, w kierunku Pragi",
+      "lat": 52.22232, "lon": 21.03747, "direction_deg": 62.0, "direction_kind": "travel", "maxspeed_kmh": 80,
+      "source": "https://elektromobilni.pl/nowe-fotoradary-w-warszawie-pierwszy-juz-stoi/", "added": "2026-12-30"
+    },
+    {
+      "id": "own-waw-woycickiego-pasterska", "region": "PL", "place": "Warszawa, ul. Wóycickiego między Pasterską a Jamki",
+      "lat": 52.31101, "lon": 20.91403, "direction_deg": 42.0, "direction_kind": "axis", "maxspeed_kmh": 50,
+      "source": "https://zdm.waw.pl/aktualnosci/szesc-nowych-lokalizacji-z-fotoradarami/", "added": "2026-12-30"
+    }
+  ]
+}

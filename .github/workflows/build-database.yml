@@ -280,7 +280,7 @@ jobs:
       - name: Połączenie krajów w jedną bazę
         run: |
           python -u Tools/merge_regions.py --config pipeline.json --input "$WORK/regions" \
-            --output "$WORK/out/radars.sqlite"
+            --supplements supplements.json --output "$WORK/out/radars.sqlite"
 
       - name: Ostatnie opublikowane wydanie
         timeout-minutes: 3

@@ -233,6 +233,42 @@ class RegionTests(TempDirTestCase):
         oldest = min(v["source_timestamp"] for v in json.loads(db["meta"]["region_counts"]).values())
         self.assertEqual(db["meta"]["source_timestamp"], oldest)
 
+    SUPPLEMENTS = {"match_radius_m": 250, "devices": [
+        {"id": "own-a", "region": "PL", "lat": 52.5, "lon": 20.0, "direction_deg": 90.0, "direction_kind": "travel",
+         "maxspeed_kmh": None, "source": "https://example.com", "added": "2026-12-30"}]}
+
+    def supplemented(self, *near):
+        """Baza Polski z podanymi fotoradarami OSM: (przesunięcie na północ w stopniach, rodzaj, kierunek)."""
+        rows = [device(1)] + [device(0, lat=52.5 + north, kind=kind, direction=direction)
+                              for north, kind, direction in near]
+        path = self.region_db("pl", "PL", rows)
+        merge_regions.merge([("PL", path)], self.dir / "out.sqlite", supplements=self.SUPPLEMENTS)
+        path.unlink()
+        db = r.read_database(self.dir / "out.sqlite")
+        self.assertEqual(r.check_content(db, quality_for("PL")), [])
+        self.assertEqual(r.check_against_previous(db, None, quality_for("PL"), False), [])
+        return "own-a" in {row["id"] for row in db["devices"]}
+
+    def test_supplement_stays_until_same_camera_is_in_osm(self):
+        self.assertTrue(self.supplemented())
+        self.assertFalse(self.supplemented((0.001, "travel", 100.0)), "ten sam fotoradar ok. 110 m dalej")
+        self.assertFalse(self.supplemented((0.001, "axis", 280.0)), "zgodna oś drogi")
+        self.assertFalse(self.supplemented((0.001, "unknown", None)))
+        self.assertTrue(self.supplemented((0.001, "travel", 270.0)), "przeciwny kierunek to inny fotoradar")
+        self.assertTrue(self.supplemented((0.001, "axis", 0.0)), "droga poprzeczna")
+        self.assertTrue(self.supplemented((0.005, "travel", 90.0)), "ok. 560 m dalej")
+
+    def test_repository_supplements_are_valid(self):
+        data = json.loads((Path(r.__file__).resolve().parent.parent / "supplements.json").read_text())
+        ids = [item["id"] for item in data["devices"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        for item in data["devices"]:
+            self.assertTrue(item["id"].startswith("own-") and item["source"].startswith("https://"))
+            self.assertIn(item["region"], REPOSITORY_QUALITY["regions"])
+            self.assertEqual(item["direction_kind"] == "unknown", item["direction_deg"] is None)
+            self.assertEqual(len(merge_regions.supplement_rows(data, item["region"], [])),
+                             sum(other["region"] == item["region"] for other in data["devices"]))
+
     def test_red_lights_are_separate_from_speed_cameras(self):
         cameras = [device(i) for i in range(1, 11)]
         lights = [red_light(i) for i in range(1, 41)]

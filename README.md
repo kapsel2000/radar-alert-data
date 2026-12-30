@@ -10,6 +10,10 @@ Baza zawiera też kamery na czerwone światło (relacje `enforcement=traffic_sig
 aplikacji czytające tylko `speed_camera` ich nie widzą. Ich liczba jest w metadanych `red_light_count`, a kontrola jakości
 pilnuje w każdym kraju, żeby nie spadła nagle.
 
+Fotoradary, których nie ma jeszcze w OpenStreetMap, są w [`supplements.json`](supplements.json) (pole `source` podaje źródło,
+w bazie mają `source = 'own'` i identyfikator `own-…`). Dopisuje je łączenie krajów, więc aktualizacje ich nie usuwają.
+Wpis jest pomijany automatycznie, gdy do 250 m od niego jest w OSM fotoradar dla tego samego kierunku.
+
 Dane: **© OpenStreetMap contributors**, ekstrakty krajów z [Geofabrik](https://download.geofabrik.de/)
 albo — gdy Geofabrik jest niedostępny lub zbyt wolny — z [OpenStreetMap France](https://download.openstreetmap.fr/extracts/europe/)
 (źródło każdego wydania jest zapisane w jego manifeście).

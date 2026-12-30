@@ -143,7 +143,7 @@ def check_content(db: dict, quality: dict) -> list[str]:
     speed_cameras = [d for d in db["devices"] if d["type"] == "speed_camera"]
     for device in db["devices"]:
         ident = device["id"]
-        if not ident or not str(ident).startswith("osm-"):
+        if not ident or not str(ident).startswith(("osm-", "own-")):
             errors.append(f"urządzenie z nieprawidłowym identyfikatorem: {ident!r}")
         if not inside(device["lat"], device["lon"]):
             errors.append(f"{ident}: współrzędne poza obsługiwanymi krajami lub nieprawidłowe ({device['lat']}, {device['lon']})")
