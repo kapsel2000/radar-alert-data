@@ -59,13 +59,16 @@ def merge(inputs: list[tuple[str, Path]], output: Path, imported_at: str | None 
         devices += region_devices
         sections += region_sections
         region_counts[country_code] = {
-            "devices": len(region_devices), "sections": sum(1 for row in region_sections if row[2] == "verified"),
+            "devices": sum(1 for row in region_devices if row[1] == build_radar_db.SPEED_CAMERA),
+            "red_lights": sum(1 for row in region_devices if row[1] == build_radar_db.RED_LIGHT_CAMERA),
+            "sections": sum(1 for row in region_sections if row[2] == "verified"),
             "source_timestamp": meta["source_timestamp"], "source_url": meta["source_url"],
         }
     timestamps = [meta["source_timestamp"] for meta in metas]
     merged = {
         **metas[0],
-        "device_count": str(len(devices)),
+        "device_count": str(sum(1 for row in devices if row[1] == build_radar_db.SPEED_CAMERA)),
+        "red_light_count": str(sum(1 for row in devices if row[1] == build_radar_db.RED_LIGHT_CAMERA)),
         "section_count": str(sum(1 for row in sections if row[2] == "verified")),
         "section_incomplete_count": str(sum(1 for row in sections if row[2] != "verified")),
         "region": ",".join(region_counts),
@@ -109,7 +112,8 @@ def main(argv: list[str] | None = None) -> int:
     inputs = [(osm_download.load_config(config, key)[0].country_code, Path(args.input) / key / "radars.sqlite")
               for key in keys]
     meta = merge(inputs, Path(args.output))
-    print(f"Połączona baza: {meta['device_count']} fotoradarów, {meta['section_count']} odcinków")
+    print(f"Połączona baza: {meta['device_count']} fotoradarów, {meta['section_count']} odcinków, "
+          f"{meta['red_light_count']} kamer na czerwone światło")
     for country, values in json.loads(meta["region_counts"]).items():
         print(f"  {country}: {values['devices']} fotoradarów, {values['sections']} odcinków, "
               f"dane OSM {values['source_timestamp']}")

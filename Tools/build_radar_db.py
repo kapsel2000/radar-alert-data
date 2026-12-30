@@ -64,6 +64,12 @@ SAME_DIRECTION_DEG = 30.0
 MIN_DIRECTION_BASELINE_M = 5.0
 MAXSPEED_RANGE = (10, 140)
 
+# Kamery na czerwone światło: wartości tagu enforcement w relacjach. W bazie mają własny typ urządzenia
+# i nie wliczają się do device_count, więc starsze wersje aplikacji (czytają tylko 'speed_camera') ich nie widzą.
+RED_LIGHT_KINDS = {"traffic_signals", "red_light", "red_light_camera"}
+SPEED_CAMERA = "speed_camera"
+RED_LIGHT_CAMERA = "red_light_camera"
+
 CARDINALS = {
     name: index * 22.5
     for index, name in enumerate(
@@ -371,7 +377,7 @@ def relation_node_ids(relations: list[Relation]) -> set[int]:
     return {
         ref
         for relation in relations
-        if enforcement_kinds(relation.tags) & {"maxspeed", "average_speed"}
+        if enforcement_kinds(relation.tags) & ({"maxspeed", "average_speed"} | RED_LIGHT_KINDS)
         for kind, ref, role in relation.members
         if kind == "n"
     }
@@ -514,6 +520,50 @@ class Boundary:
 # --------------------------------------------------------------------------- budowa rekordów
 
 
+def relation_bearings(
+    by_role: dict[str, list[int]], nodes: dict[int, Node], device_id: int, stats: Counter
+) -> list[float]:
+    """Kierunki jazdy z relacji: od punktu „from” do „to”, a gdy „to” nie ma — do samego urządzenia
+    (dokumentacja OSM: urządzenie na drodze pełni wtedy rolę „to”)."""
+    bearings = []
+    targets = [nodes[ref] for ref in by_role["to"] if ref in nodes] or [nodes[device_id]]
+    for origin in (nodes[ref] for ref in by_role["from"] if ref in nodes):
+        for target in targets:
+            if haversine_m(origin.lat, origin.lon, target.lat, target.lon) >= MIN_DIRECTION_BASELINE_M:
+                bearings.append(bearing_deg(origin.lat, origin.lon, target.lat, target.lon))
+            else:
+                stats["kierunek_relacji_zbyt_krotka_baza"] += 1
+    return bearings
+
+
+def build_red_lights(
+    relations: list[Relation], nodes: dict[int, Node], boundary: Boundary, stats: Counter
+) -> list[Device]:
+    """Kamery na czerwone światło z relacji enforcement. Duplikatów nie łączymy: na skrzyżowaniu każdy wjazd
+    ma własny kierunek, a połączenie sąsiednich wjazdów by go zgubiło."""
+    devices: dict[int, Device] = {}
+    for relation in relations:
+        if not enforcement_kinds(relation.tags) & RED_LIGHT_KINDS:
+            continue
+        by_role: dict[str, list[int]] = defaultdict(list)
+        for kind, ref, role in relation.members:
+            if kind == "n":
+                by_role[role].append(ref)
+        found = [ref for ref in by_role["device"] if ref in nodes]
+        if not found:
+            stats["swiatla_relacje_bez_punktu_urzadzenia"] += 1
+        for device_id in found:
+            node = nodes[device_id]
+            device = devices.setdefault(
+                device_id, Device([device_id], node.lat, node.lon, updated_at=node.timestamp))
+            device.relation_ids.append(relation.id)
+            device.updated_at = max(device.updated_at, relation.timestamp)
+            device.travel_bearings.extend(relation_bearings(by_role, nodes, device_id, stats))
+    inside = [device for device in devices.values() if boundary.contains(device.lat, device.lon)]
+    stats["swiatla_odrzucone_poza_granica_kraju"] += len(devices) - len(inside)
+    return inside
+
+
 def build_devices(
     cameras: dict[int, Node],
     relations: list[Relation],
@@ -592,18 +642,7 @@ def build_devices(
             device.updated_at = max(device.updated_at, relation.timestamp)
             if speed is not None:
                 device.maxspeeds.append((speed, "relation"))
-            # Kierunek: od punktu „from” do „to”, a gdy „to” nie ma — do samego urządzenia
-            # (dokumentacja OSM: urządzenie na drodze pełni wtedy rolę „to”).
-            targets = [nodes[ref] for ref in by_role["to"] if ref in nodes] or [nodes[device_id]]
-            for from_id in by_role["from"]:
-                origin = nodes.get(from_id)
-                if origin is None:
-                    continue
-                for target in targets:
-                    if haversine_m(origin.lat, origin.lon, target.lat, target.lon) >= MIN_DIRECTION_BASELINE_M:
-                        device.travel_bearings.append(bearing_deg(origin.lat, origin.lon, target.lat, target.lon))
-                    else:
-                        stats["kierunek_relacji_zbyt_krotka_baza"] += 1
+            device.travel_bearings.extend(relation_bearings(by_role, nodes, device_id, stats))
 
     # 3. Kontrola współrzędnych: poprawny zakres i położenie w granicach kraju.
     valid: list[Device] = []
@@ -717,10 +756,10 @@ CREATE TABLE meta (
     value TEXT NOT NULL
 ) WITHOUT ROWID;
 
--- Urządzenia punktowe. W Etapie 2 wyłącznie type = 'speed_camera'.
+-- Urządzenia punktowe: fotoradary i kamery na czerwone światło. device_count w meta liczy tylko fotoradary.
 CREATE TABLE device (
     id               TEXT PRIMARY KEY,   -- stabilny identyfikator, np. 'osm-node-123'
-    type             TEXT NOT NULL,      -- 'speed_camera'
+    type             TEXT NOT NULL,      -- 'speed_camera' | 'red_light_camera'
     lat              REAL NOT NULL,
     lon              REAL NOT NULL,
     direction_deg    REAL,               -- NULL, gdy nieznany
@@ -766,7 +805,8 @@ CREATE INDEX section_lookup ON section (validation_status, min_lat, max_lat, min
 
 
 def write_database(
-    devices: list[Device], sections: list[osm_sections.Section], output: Path, meta: dict[str, str], stats: Counter
+    devices: list[Device], sections: list[osm_sections.Section], output: Path, meta: dict[str, str], stats: Counter,
+    red_lights: list[Device] = (),
 ) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix(".sqlite.tmp")
@@ -789,7 +829,7 @@ def write_database(
             rows.append(
                 (
                     f"osm-node-{min(device.node_ids)}",
-                    "speed_camera",
+                    SPEED_CAMERA,
                     round(device.lat, 7),
                     round(device.lon, 7),
                     None if direction is None else round(direction, 1) % 360,  # 359,96° zaokrągla się do 360,0
@@ -802,7 +842,19 @@ def write_database(
                     device.updated_at,
                 )
             )
-        connection.executemany("INSERT INTO device VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        # Osobny przedrostek: to samo urządzenie może też być fotoradarem, a identyfikator jest kluczem tabeli.
+        red_rows = []
+        for device in sorted(red_lights, key=lambda d: min(d.node_ids)):
+            direction, kind = device.resolved_direction()
+            stats[f"swiatla_kierunek_{kind}"] += 1
+            refs = [f"node/{n}" for n in device.node_ids] + [f"relation/{r}" for r in device.relation_ids]
+            red_rows.append((
+                f"osm-redlight-node-{min(device.node_ids)}", RED_LIGHT_CAMERA,
+                round(device.lat, 7), round(device.lon, 7),
+                None if direction is None else round(direction, 1) % 360, kind, None, None,
+                "minimal" if kind == "unknown" else "partial", "osm", ";".join(refs), device.updated_at,
+            ))
+        connection.executemany("INSERT INTO device VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows + red_rows)
 
         section_rows = []
         for section in sorted(sections, key=lambda s: s.relation_id):
@@ -836,6 +888,7 @@ def write_database(
         meta = {
             **meta,
             "device_count": str(len(rows)),
+            "red_light_count": str(len(red_rows)),
             "section_count": str(verified),
             "section_incomplete_count": str(len(sections) - verified),
         }
@@ -848,6 +901,7 @@ def write_database(
         connection.close()
     os.replace(temporary, output)
     stats["zapisane_urzadzenia"] = len(rows)
+    stats["zapisane_kamery_na_swiatlach"] = len(red_rows)
 
 
 def sha256_of(path: Path) -> str:
@@ -896,12 +950,14 @@ def stage_devices(work: Path, region: osm_download.Region, pbf: Path, source_url
     members = read_nodes(pbf, relation_node_ids(relations) - cameras.keys(), "punkty należące do relacji")
     devices = build_devices(cameras, relations, members, boundary, stats)
     devices = merge_duplicates(devices, stats)
+    red_lights = build_red_lights(relations, {**members, **cameras}, boundary, stats)
     print(f"Fotoradary po filtrach i połączeniu duplikatów: {len(devices)} "
           f"(odrzucone poza granicą {country_code}: {stats['odrzucone_poza_granica_kraju']})", flush=True)
+    print(f"Kamery na czerwone światło: {len(red_lights)}", flush=True)
     save_stage(work / "devices.pkl", {
         "country_code": country_code, "pbf_name": pbf.name, "pbf_path": str(pbf), "source_url": source_url, "source_name": source_name,
         "replication_timestamp": replication_timestamp, "cameras": cameras, "relations": relations,
-        "members": members, "boundary": boundary, "devices": devices, "stats": stats,
+        "members": members, "boundary": boundary, "devices": devices, "red_lights": red_lights, "stats": stats,
     })
 
 
@@ -951,7 +1007,7 @@ def stage_database(args: argparse.Namespace, work: Path) -> None:
         "attribution": "© autorzy OpenStreetMap",
     }
     output = Path(args.output).expanduser()
-    write_database(devices, sections, output, meta, stats)
+    write_database(devices, sections, output, meta, stats, base["red_lights"])
 
     report_dir = Path(args.report_dir).expanduser()
     report_dir.mkdir(parents=True, exist_ok=True)
@@ -1007,6 +1063,7 @@ def print_summary(meta: dict[str, str], output: Path, stats: Counter, report_dir
     print(f"  Odrzucone, błędne współrzędne:  {stats['odrzucone_bledne_wspolrzedne']}")
     print(f"  Pominięte kamery odcinkowe:     {stats['pominiete_kamery_pomiaru_odcinkowego']} (należą do OPP)")
     print(f"  Pominięte, inna kontrola:       {stats['pominiete_inna_kontrola_niz_predkosc']}")
+    print(f"  Kamery na czerwone światło:     {stats['zapisane_kamery_na_swiatlach']} (osobny typ)")
     print()
     print("Odcinkowe pomiary prędkości (relacje OSM, nie liczba działających urządzeń):")
     print(f"  Relacje enforcement=average_speed:  {stats['opp_relacje_w_osm']}")

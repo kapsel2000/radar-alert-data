@@ -5,6 +5,11 @@ w 27 krajach Unii Europejskiej dla prywatnej aplikacji iOS **Radar Alert**. Repo
 importu, testy, konfigurację GitHub Actions, dokumentację i publiczne wydania bazy.
 Kodu aplikacji iOS tu nie ma.
 
+Baza zawiera też kamery na czerwone światło (relacje `enforcement=traffic_signals`) jako osobny typ urządzenia
+`red_light_camera` w tabeli `device`. Nie są fotoradarami: `device_count` i `deviceCount` ich nie liczą, a wersje
+aplikacji czytające tylko `speed_camera` ich nie widzą. Ich liczba jest w metadanych `red_light_count`, a kontrola jakości
+pilnuje w każdym kraju, żeby nie spadła nagle.
+
 Dane: **© OpenStreetMap contributors**, ekstrakty krajów z [Geofabrik](https://download.geofabrik.de/)
 albo — gdy Geofabrik jest niedostępny lub zbyt wolny — z [OpenStreetMap France](https://download.openstreetmap.fr/extracts/europe/)
 (źródło każdego wydania jest zapisane w jego manifeście).

@@ -78,6 +78,66 @@ class WriteDatabaseTests(unittest.TestCase):
         connection.close()
 
 
+class RedLightTests(unittest.TestCase):
+    """Kamery na czerwone światło: osobny typ, niewidoczny dla starszych wersji aplikacji."""
+
+    BOUNDARY = importer.Boundary([[(49.0, 19.0), (49.0, 21.0), (51.0, 21.0), (51.0, 19.0), (49.0, 19.0)]])
+
+    @staticmethod
+    def node(i, lat, lon, **tags):
+        return importer.Node(i, lat, lon, tags, "2026-12-01T00:00:00Z")
+
+    def setUp(self):
+        self.nodes = {n.id: n for n in [
+            self.node(1, 50.0, 20.0), self.node(2, 50.0, 19.999), self.node(3, 50.0, 20.001),
+            self.node(4, 50.001, 20.0), self.node(5, 49.999, 20.0), self.node(9, 55.0, 20.0),
+        ]}
+
+    def relation(self, i, enforcement, *members):
+        return importer.Relation(i, {"type": "enforcement", "enforcement": enforcement},
+                                 [("n", ref, role) for ref, role in members], "2026-12-02T00:00:00Z")
+
+    def build(self, *relations):
+        self.stats = importer.Counter()
+        return importer.build_red_lights(list(relations), self.nodes, self.BOUNDARY, self.stats)
+
+    def test_direction_comes_from_relation_and_other_enforcement_is_ignored(self):
+        devices = self.build(self.relation(10, "traffic_signals", (1, "device"), (2, "from"), (3, "to")),
+                             self.relation(11, "maxspeed", (4, "device"), (2, "from")))
+        self.assertEqual([d.node_ids for d in devices], [[1]])
+        direction, kind = devices[0].resolved_direction()
+        self.assertEqual(kind, "travel")
+        self.assertAlmostEqual(direction, 90, delta=0.1)
+        self.assertEqual(devices[0].updated_at, "2026-12-02T00:00:00Z")
+
+    def test_crossing_directions_abroad_and_missing_device(self):
+        devices = self.build(
+            self.relation(10, "red_light_camera", (1, "device"), (2, "from"), (3, "to")),
+            self.relation(11, "maxspeed;traffic_signals", (1, "device"), (4, "from"), (5, "to")),
+            self.relation(12, "traffic_signals", (9, "device")),
+            self.relation(13, "traffic_signals", (2, "from")))
+        self.assertEqual([d.resolved_direction() for d in devices], [(None, "unknown")])
+        self.assertEqual(self.stats["swiatla_odrzucone_poza_granica_kraju"], 1)
+        self.assertEqual(self.stats["swiatla_relacje_bez_punktu_urzadzenia"], 1)
+
+    def test_same_node_can_be_speed_camera_and_is_not_counted_as_one(self):
+        camera = importer.Device(node_ids=[1], lat=50.0, lon=20.0, updated_at="2026-12-01T00:00:00Z")
+        lights = self.build(self.relation(10, "traffic_signals", (1, "device"), (2, "from")))
+        output = Path(tempfile.mkdtemp()) / "radars.sqlite"
+        importer.write_database([camera], [], output, {}, importer.Counter(), lights)
+        connection = sqlite3.connect(output)
+        self.assertEqual(connection.execute("SELECT id, type FROM device ORDER BY id").fetchall(),
+                         [("osm-node-1", "speed_camera"), ("osm-redlight-node-1", "red_light_camera")])
+        meta = dict(connection.execute("SELECT key, value FROM meta"))
+        connection.close()
+        self.assertEqual((meta["device_count"], meta["red_light_count"]), ("1", "1"))
+
+    def test_relation_points_are_read_from_extract(self):
+        self.assertEqual(importer.relation_node_ids([
+            self.relation(10, "traffic_signals", (1, "device"), (2, "from")),
+            self.relation(11, "toll", (3, "device"))]), {1, 2})
+
+
 class BoundaryRingTests(unittest.TestCase):
     NODES = {1: (50.0, 19.0), 2: (50.0, 20.0), 3: (51.0, 20.0), 4: (51.0, 19.0)}
     WAYS = {10: [1, 2], 11: [3, 2], 12: [3, 4], 13: [4, 1]}

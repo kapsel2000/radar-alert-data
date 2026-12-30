@@ -58,7 +58,7 @@ def make_db(path: Path, devices=None, sections=None, *, imported_at=None, source
     meta = {
         "imported_at": imported_at, "source_timestamp": source_timestamp, "source": "OpenStreetMap",
         "attribution": "© autorzy OpenStreetMap", "license": "ODbL 1.0",
-        "device_count": str(len(devices)),
+        "device_count": str(sum(1 for d in devices if d[1] == "speed_camera")),
         "section_count": str(sum(1 for s in sections if s[2] == "verified")),
         "section_incomplete_count": "0",
     }
@@ -198,6 +198,11 @@ class ReleaseComparison(TempDirTestCase):
         self.assertEqual(r.data_version("2026-12-15T18:30:05Z"), 20261215183005)
 
 
+def red_light(i, **values):
+    row = device(i, maxspeed=None, **values)
+    return (f"osm-redlight-node-{i}", "red_light_camera", *row[2:])
+
+
 class RegionTests(TempDirTestCase):
     """Połączona baza kilku krajów i progi pilnowane osobno dla każdego z nich."""
 
@@ -227,6 +232,25 @@ class RegionTests(TempDirTestCase):
         self.assertEqual(db["meta"]["region"], "PL,DE")
         oldest = min(v["source_timestamp"] for v in json.loads(db["meta"]["region_counts"]).values())
         self.assertEqual(db["meta"]["source_timestamp"], oldest)
+
+    def test_red_lights_are_separate_from_speed_cameras(self):
+        cameras = [device(i) for i in range(1, 11)]
+        lights = [red_light(i) for i in range(1, 41)]
+        merged = {}
+        for name, rows, days in (("old", cameras, 15), ("first", cameras + lights, 8), ("lost", cameras + lights[:10], 1)):
+            merge_regions.merge([("PL", self.region_db(f"{name}-pl", "PL", rows, days=days))], self.dir / f"{name}.sqlite",
+                                iso(datetime.now(timezone.utc) - timedelta(days=days)))
+            merged[name] = r.read_database(self.dir / f"{name}.sqlite")
+        quality = quality_for("PL")
+        first = merged["first"]
+        self.assertEqual(r.check_content(first, quality), [])
+        self.assertEqual((r.counts(first), r.region_red_lights(first)), ((10, 0), {"PL": 40}))
+        self.assertEqual(r.check_against_previous(first, merged["old"], quality, False), [], "pierwsze dodanie")
+        self.assertNotEqual(r.content_digest(first), r.content_digest(merged["old"]))
+        changes = r.diff(merged["old"], first)
+        self.assertEqual((changes["devices"]["added"], changes["redLights"]["added"]), (0, 40))
+        errors = r.check_against_previous(merged["lost"], first, quality, False)
+        self.assertTrue(any("spadek liczby kamer na czerwone światło (PL)" in e for e in errors), errors)
 
     def test_adding_country_to_polish_release_is_not_suspicious_growth(self):
         now = datetime.now(timezone.utc)

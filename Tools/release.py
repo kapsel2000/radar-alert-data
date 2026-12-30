@@ -181,6 +181,12 @@ def check_content(db: dict, quality: dict) -> list[str]:
     meta = db["meta"]
     if int(meta["device_count"]) != len(speed_cameras):
         errors.append(f"device_count w metadanych ({meta['device_count']}) ≠ liczba fotoradarów ({len(speed_cameras)})")
+    unknown_types = {d["type"] for d in db["devices"]} - {"speed_camera", "red_light_camera"}
+    if unknown_types:
+        errors.append(f"nieznane rodzaje urządzeń: {', '.join(sorted(map(str, unknown_types)))}")
+    # Baz sprzed dodania kamer na czerwone światło nie da się sprawdzić (brak wpisu w metadanych).
+    if int(meta.get("red_light_count", red_light_count(db))) != red_light_count(db):
+        errors.append(f"red_light_count w metadanych ({meta['red_light_count']}) ≠ liczba kamer ({red_light_count(db)})")
     if int(meta["section_count"]) != len(verified):
         errors.append(f"section_count w metadanych ({meta['section_count']}) ≠ liczba odcinków ({len(verified)})")
     if "OpenStreetMap" not in meta["attribution"] or "ODbL" not in meta["license"]:
@@ -224,8 +230,13 @@ def diff(previous: dict, current: dict) -> dict:
         return {row["id"]: tuple((k, row[k]) for k in sorted(row) if k not in VOLATILE_COLUMNS) for row in rows}
 
     result = {}
-    for table in ("devices", "sections"):
-        old, new = by_id(previous[table]), by_id(current[table])
+    def rows(db: dict, table: str) -> list[dict]:
+        if table == "sections":
+            return db["sections"]
+        return [d for d in db["devices"] if (d["type"] == "red_light_camera") == (table == "redLights")]
+
+    for table in ("devices", "redLights", "sections"):
+        old, new = by_id(rows(previous, table)), by_id(rows(current, table))
         result[table] = {
             "added": len(new.keys() - old.keys()),
             "removed": len(old.keys() - new.keys()),
@@ -238,6 +249,18 @@ def counts(db: dict) -> tuple[int, int]:
     devices = sum(1 for d in db["devices"] if d["type"] == "speed_camera")
     sections = sum(1 for s in db["sections"] if s["validation_status"] == "verified")
     return devices, sections
+
+
+def red_light_count(db: dict) -> int:
+    return sum(1 for d in db["devices"] if d["type"] == "red_light_camera")
+
+
+def region_red_lights(db: dict) -> dict[str, int]:
+    """Kamery na czerwone światło w każdym kraju (0 dla krajów zaimportowanych przed ich dodaniem)."""
+    raw = db["meta"].get("region_counts")
+    if not raw:
+        return {db["meta"].get("region") or "PL": red_light_count(db)}
+    return {country: values.get("red_lights", 0) for country, values in json.loads(raw).items()}
 
 
 def region_timestamps(db: dict) -> dict[str, str]:
@@ -308,6 +331,11 @@ def check_against_previous(current: dict, previous: dict | None, quality: dict, 
     compared = [(f"{label} ({country})", previous_regions[country][i], regions[country][i], max_drop, max_growth)
                 for country in sorted(previous_regions.keys() & regions.keys())
                 for label, i, max_drop, max_growth in checks]
+    # Kamery na czerwone światło: pilnujemy tylko ubytku. Wzrost od zera jest oczekiwany, gdy kraj ma je pierwszy raz.
+    old_lights, new_lights = region_red_lights(previous), region_red_lights(current)
+    compared += [(f"kamer na czerwone światło ({country})", old_lights[country], new_lights[country],
+                  quality["max_device_drop_percent"], float("inf"))
+                 for country in sorted(old_lights.keys() & new_lights.keys())]
     small = quality["min_records_for_percent"]
     for label, old, new, max_drop, max_growth in compared:
         # Przy kilku rekordach jeden dodany lub usunięty to dziesiątki procent — porównanie nic nie mówi.
@@ -601,7 +629,9 @@ def command_changelog(args: argparse.Namespace) -> int:
     changes = summary.get("diff")
     detail = "pierwsze wydanie" if not changes else (
         f"fotoradary +{changes['devices']['added']} / −{changes['devices']['removed']} / zmienione {changes['devices']['changed']}; "
-        f"odcinki +{changes['sections']['added']} / −{changes['sections']['removed']} / zmienione {changes['sections']['changed']}"
+        + (f"kamery na czerwone światło +{lights['added']} / −{lights['removed']} / zmienione {lights['changed']}; "
+           if (lights := changes.get("redLights")) and any(lights.values()) else "")
+        + f"odcinki +{changes['sections']['added']} / −{changes['sections']['removed']} / zmienione {changes['sections']['changed']}"
     )
     line = (f"| {args.tag} | {manifest['osmDataTimestamp'][:10]} | {manifest['deviceCount']} | "
             f"{manifest['sectionCount']} | {detail} |\n")
